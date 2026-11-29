@@ -232,7 +232,11 @@ export default async function handler(req: any, res: any) {
 
     try {
       if (!process.env.GEMINI_API_KEY) {
-        return res.status(200).json({ success: false, needsClientOcr: true });
+        return res.status(200).json({
+          success: false,
+          needsClientOcr: true,
+          fallbackReason: 'MISSING_API_KEY',
+        });
       }
 
       const ai = new GoogleGenAI({
@@ -263,31 +267,71 @@ export default async function handler(req: any, res: any) {
 Document File: "${fileName || 'Document'}"
 ${trimmedEmbedded ? `\nDigital PDF Text Layer:\n"""\n${trimmedEmbedded}\n"""\n` : ''}
 Task:
-1. Read ALL visible text from the document accurately and put the full verbatim text in "exactRawText" (preserving line breaks with \\n and table columns with " | ").
-2. Extract the structured bill fields:
-   - "shopName": The actual store/company/vendor name. NEVER use watermark text like "DEMO SAMPLE" as shopName.
-   - "sellerGstin", "buyerName", "buyerGstin", "invoiceNumber", "billDate" (YYYY-MM-DD), "subtotal", "cgstAmount", "sgstAmount", "igstAmount", "taxAmount", "discountAmount", "grandTotal".
-   - "billItems": Extract EVERY SINGLE product/item row from the bill table without skipping any row. For each item include: "itemName", "hsnSac", "quantity" (number), "unit", "unitPrice" (number), "lineTotal" (number).
+1. Read ALL visible text from all pages of the document accurately and put the full verbatim text in "exactRawText" (preserving line breaks with \\n and table columns with " | ").
+2. Extract the structured GST & accounting fields ONLY when explicitly visible on the document (leave "" for missing strings, null for missing numbers/booleans — NEVER invent missing values):
+   - "shopName": Supplier / vendor legal or trade name. NEVER use watermark text like "DEMO SAMPLE" as shopName.
+   - "sellerGstin": 15-character Supplier GSTIN if present.
+   - "supplierPan": 10-character Supplier PAN ONLY if explicitly printed on the invoice, else "" (never derive silently from GSTIN).
+   - "supplierAddress", "supplierState": Supplier address and state name/code if printed.
+   - "buyerName", "buyerGstin", "buyerAddress", "buyerState": Recipient/buyer details if printed.
+   - "invoiceNumber": Consecutive serial invoice number.
+   - "billDate": Invoice date normalized to YYYY-MM-DD.
+   - "dueDate": Payment due date normalized to YYYY-MM-DD if printed, else "".
+   - "placeOfSupply": Place of supply state/code.
+   - "voucherType": e.g., "Tax Invoice", "Bill of Supply", "Credit Note", "Bill of Entry".
+   - "irn": 64-character e-Invoice IRN hash if present.
+   - "ewayBillNo": 12-digit e-Way Bill number if present.
+   - "eInvoiceQr": Decoded or printed e-Invoice QR code string/acknowledgement no if present.
+   - "poNumber": Purchase Order (PO) reference number if present.
+   - "paymentTerms": Payment terms (e.g., "Net 30 Days", "Immediate") if printed.
+   - "bankName", "bankAccountNo", "bankIfsc": Supplier bank details printed on the invoice for NEFT/RTGS.
+   - "currency": 3-letter currency code (e.g., "INR", "USD") ONLY if explicitly indicated on the invoice, else "".
+   - "isBillOfEntry": true if this is an import Customs Bill of Entry, false if regular domestic invoice, null if unclear.
+   - "boeNumber", "boeDate", "portCode": Bill of Entry number, date (YYYY-MM-DD), and customs port code (e.g. INNSA1) if applicable.
+   - "subtotal" (taxable value), "cgstAmount", "sgstAmount", "igstAmount", "taxAmount", "discountAmount", "otherCharges" (number or null), "roundOff" (number or null), "grandTotal".
+   - "billItems": Extract EVERY SINGLE product/service row across all pages without skipping any row. Include: "itemName", "hsnSac", "quantity", "unit", "unitPrice", "discount", "taxableValue", "gstRate", "cgstAmount", "sgstAmount", "igstAmount", "lineTotal".
+   - "fieldEvidence" (optional): Keyed by exact field name (e.g., "shopName", "sellerGstin", "invoiceNumber", "billDate", "grandTotal", "irn", "ewayBillNo", "poNumber", "dueDate", "bankIfsc", "boeNumber", "items[0]") with { "snippet": short verbatim supporting text (<= 140 chars), "pageNumber": 1-based page integer ONLY if known, "confidence": optional 0-100 model-reported uncalibrated score }. Omit fields when reliable evidence is unavailable.
 
-Return ONLY a valid JSON object matching this format:
+Return ONLY a valid JSON object matching this exact schema:
 {
   "docType": "SHOP_BILL",
-  "confidence": 98,
+  "confidence": 96,
   "shopName": "",
   "sellerGstin": "",
+  "supplierPan": "",
+  "supplierAddress": "",
+  "supplierState": "",
   "buyerName": "",
   "buyerGstin": "",
+  "buyerAddress": "",
+  "buyerState": "",
   "invoiceNumber": "",
   "billDate": "YYYY-MM-DD",
+  "dueDate": "",
   "placeOfSupply": "",
   "voucherType": "Tax Invoice",
   "paymentMode": "Cash / UPI",
+  "paymentTerms": "",
+  "poNumber": "",
+  "irn": "",
+  "ewayBillNo": "",
+  "eInvoiceQr": "",
+  "currency": "",
+  "bankName": "",
+  "bankAccountNo": "",
+  "bankIfsc": "",
+  "isBillOfEntry": null,
+  "boeNumber": "",
+  "boeDate": "",
+  "portCode": "",
   "subtotal": 0,
   "cgstAmount": 0,
   "sgstAmount": 0,
   "igstAmount": 0,
   "taxAmount": 0,
   "discountAmount": 0,
+  "otherCharges": null,
+  "roundOff": null,
   "grandTotal": 0,
   "extraHeaderFields": [],
   "billItems": [
@@ -307,12 +351,17 @@ Return ONLY a valid JSON object matching this format:
       "extraColumns": []
     }
   ],
+  "fieldEvidence": {
+    "invoiceNumber": { "snippet": "", "pageNumber": 1, "confidence": 90 }
+  },
   "exactRawText": ""
 }`;
 
       parts.push({ text: promptText });
 
       const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      let lastFallbackReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' = 'AI_REQUEST_FAILED';
+
       for (const modelName of candidateModels) {
         try {
           const timeoutPromise = new Promise<never>((_, reject) =>
@@ -336,14 +385,27 @@ Return ONLY a valid JSON object matching this format:
             }
             return res.status(200).json({ success: true, data: parsed });
           }
-        } catch {
-          // Try next model
+          lastFallbackReason = 'AI_PARSE_ERROR';
+        } catch (err: unknown) {
+          if (err instanceof Error && err.message === 'AI_TIMEOUT') {
+            lastFallbackReason = 'AI_TIMEOUT';
+          } else {
+            lastFallbackReason = 'AI_REQUEST_FAILED';
+          }
         }
       }
 
-      return res.status(200).json({ success: false, needsClientOcr: true });
+      return res.status(200).json({
+        success: false,
+        needsClientOcr: true,
+        fallbackReason: lastFallbackReason,
+      });
     } catch {
-      return res.status(200).json({ success: false, needsClientOcr: true });
+      return res.status(200).json({
+        success: false,
+        needsClientOcr: true,
+        fallbackReason: 'AI_REQUEST_FAILED',
+      });
     }
   }
 

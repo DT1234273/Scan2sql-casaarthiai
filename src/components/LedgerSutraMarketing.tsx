@@ -1992,11 +1992,16 @@ export const LedgerSutraHomepageSections: React.FC<{
 
           <div className="flex items-center gap-2 w-full sm:w-auto">
             <div className="relative w-full sm:w-64">
-              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+              <label htmlFor="schema-field-search" className="sr-only">
+                {isHindi ? 'इनवॉइस फ़ील्ड्स खोजें' : 'Filter extracted invoice fields'}
+              </label>
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
               <input
+                id="schema-field-search"
                 type="text"
                 value={fieldSearch}
                 onChange={(e) => setFieldSearch(e.target.value)}
+                aria-label={isHindi ? 'इनवॉइस फ़ील्ड्स खोजें' : 'Filter extracted invoice fields'}
                 placeholder={isHindi ? 'फ़ील्ड्स खोजें (जैसे IRN, IFSC, HSN)' : 'Filter fields (e.g. IRN, IFSC, HSN)'}
                 className="w-full pl-8 pr-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-color)] text-xs text-[var(--text-main)]"
               />

@@ -88,7 +88,7 @@ Task:
 2. Extract the structured GST & accounting fields:
    - "shopName": Supplier / vendor legal or trade name. NEVER use watermark text like "DEMO SAMPLE" as shopName.
    - "sellerGstin": 15-character Supplier GSTIN if present.
-   - "supplierPan": 10-character Supplier PAN (or derive characters 3..12 from sellerGstin if printed).
+   - "supplierPan": 10-character Supplier PAN ONLY if explicitly printed on the invoice, else "" (never derive silently from GSTIN).
    - "supplierAddress", "supplierState": Supplier address and state name/code.
    - "buyerName", "buyerGstin", "buyerAddress", "buyerState": Recipient/buyer details.
    - "invoiceNumber": Consecutive serial invoice number.
@@ -102,11 +102,12 @@ Task:
    - "poNumber": Purchase Order (PO) reference number if present.
    - "paymentTerms": Payment terms (e.g., "Net 30 Days", "Immediate").
    - "bankName", "bankAccountNo", "bankIfsc": Supplier bank details printed on the invoice for NEFT/RTGS.
-   - "currency": Currency code (default "INR").
-   - "isBillOfEntry": true if this is an import Customs Bill of Entry, else false.
+   - "currency": 3-letter currency code (e.g., "INR", "USD") ONLY if explicitly indicated on the invoice, else "".
+   - "isBillOfEntry": true if this is an import Customs Bill of Entry, false if regular domestic invoice, null if unclear.
    - "boeNumber", "boeDate", "portCode": Bill of Entry number, date, and customs port code (e.g. INNSA1) if applicable.
-   - "subtotal" (taxable value), "cgstAmount", "sgstAmount", "igstAmount", "taxAmount", "discountAmount", "otherCharges", "roundOff", "grandTotal".
-   - "billItems": Extract EVERY SINGLE product/service row across all pages without skipping any row. Include: "itemName", "hsnSac", "quantity", "unit", "unitPrice", "discount", "taxableValue", "gstRate", "cgstAmount", "sgstAmount", "igstAmount", "lineTotal".
+   - "subtotal" (taxable value), "cgstAmount", "sgstAmount", "igstAmount", "taxAmount", "discountAmount", "otherCharges" (number or null), "roundOff" (number or null), "grandTotal".
+    - "billItems": Extract EVERY SINGLE product/service row across all pages without skipping any row. Include: "itemName", "hsnSac", "quantity", "unit", "unitPrice", "discount", "taxableValue", "gstRate", "cgstAmount", "sgstAmount", "igstAmount", "lineTotal".
+    - "fieldEvidence" (optional): For fields where you can point to visible supporting text, include an entry keyed by exact field name (e.g., "shopName", "sellerGstin", "invoiceNumber", "billDate", "grandTotal", "irn", "ewayBillNo", "poNumber", "dueDate", "bankIfsc", "boeNumber", "items[0]") with { "snippet": short verbatim supporting text (<= 140 chars), "pageNumber": 1-based integer page number ONLY if known, "confidence": optional 0-100 model-reported score (uncalibrated) }. If reliable evidence is unavailable for a field, omit that field from "fieldEvidence" rather than guessing.
 
 Return ONLY a valid JSON object matching this exact schema:
 {
@@ -167,6 +168,9 @@ Return ONLY a valid JSON object matching this exact schema:
       "extraColumns": []
     }
   ],
+  "fieldEvidence": {
+    "invoiceNumber": { "snippet": "", "pageNumber": 1, "confidence": 90 }
+  },
   "exactRawText": ""
 }`;
 }
@@ -287,7 +291,7 @@ async function startServer() {
 
     try {
       if (!process.env.GEMINI_API_KEY) {
-        res.json({ success: false, needsClientOcr: true });
+        res.json({ success: false, needsClientOcr: true, fallbackReason: 'MISSING_API_KEY' });
         return;
       }
 
@@ -312,6 +316,8 @@ async function startServer() {
       parts.push({ text: buildInvoiceExtractionPrompt(fileName || 'Document', trimmedEmbedded) });
 
       const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      let lastFallbackReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' = 'AI_REQUEST_FAILED';
+
       for (const modelName of candidateModels) {
         try {
           const timeoutPromise = new Promise<never>((_, reject) =>
@@ -336,14 +342,19 @@ async function startServer() {
             res.json({ success: true, data: parsed });
             return;
           }
-        } catch {
-          // Try next candidate model
+          lastFallbackReason = 'AI_PARSE_ERROR';
+        } catch (err: unknown) {
+          if (err instanceof Error && err.message === 'AI_TIMEOUT') {
+            lastFallbackReason = 'AI_TIMEOUT';
+          } else {
+            lastFallbackReason = 'AI_REQUEST_FAILED';
+          }
         }
       }
 
-      res.json({ success: false, needsClientOcr: true });
+      res.json({ success: false, needsClientOcr: true, fallbackReason: lastFallbackReason });
     } catch {
-      res.json({ success: false, needsClientOcr: true });
+      res.json({ success: false, needsClientOcr: true, fallbackReason: 'AI_REQUEST_FAILED' });
     }
   });
 

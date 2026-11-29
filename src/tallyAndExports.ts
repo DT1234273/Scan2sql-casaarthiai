@@ -94,7 +94,9 @@ export function validateBillsForTallyExport(
     const igst = Number(bill.igstAmount) || 0;
     const totalTax = Number(bill.taxAmount) || Number((cgst + sgst + igst).toFixed(2));
     const disc = Number(bill.discountAmount) || 0;
-    const otherCharges = Number(bill.extraHeaderFields?.otherCharges || (bill as any).otherCharges || 0);
+    const rawOtherCharges =
+      bill.otherCharges !== undefined ? bill.otherCharges : bill.extraHeaderFields?.otherCharges;
+    const otherCharges = Number(rawOtherCharges || 0) || 0;
     const grand = Number(bill.grandTotal) || 0;
 
     const expectedGrand = Number((sub + totalTax + otherCharges - disc).toFixed(2));
@@ -177,7 +179,7 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
         uniqueSuppliers.set(partyName.toUpperCase(), {
           name: partyName,
           gstin: gstCheck.normalized || (bill.sellerGstin || '').trim(),
-          stateName: gstCheck.stateName || bill.placeOfSupply || '',
+          stateName: gstCheck.stateName || bill.supplierState || bill.placeOfSupply || '',
         });
       }
     }
@@ -232,7 +234,7 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
     const invoiceNo = (bill.invoiceNumber || `VCH-${idx + 1}`).trim();
     const gstCheck = validateIndianGstin(bill.sellerGstin);
     const partyGstin = gstCheck.normalized || (bill.sellerGstin || '').trim();
-    const stateName = gstCheck.stateName || bill.placeOfSupply || '';
+    const stateName = gstCheck.stateName || bill.supplierState || bill.placeOfSupply || '';
 
     const subtotal = Number((Number(bill.subtotal) || 0).toFixed(2));
     let cgst = Number((Number(bill.cgstAmount) || 0).toFixed(2));
@@ -246,9 +248,9 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
       sgst = Number((rawTax - cgst).toFixed(2));
     }
 
-    const otherCharges = Number(
-      (Number(bill.extraHeaderFields?.otherCharges || (bill as any).otherCharges || 0) || 0).toFixed(2)
-    );
+    const rawOtherCharges =
+      bill.otherCharges !== undefined ? bill.otherCharges : bill.extraHeaderFields?.otherCharges;
+    const otherCharges = Number((Number(rawOtherCharges || 0) || 0).toFixed(2));
     const discount = Number((Number(bill.discountAmount) || 0).toFixed(2));
     const grandTotal = Number((Number(bill.grandTotal) || 0).toFixed(2));
 
@@ -459,11 +461,11 @@ export function exportZohoBooksCsv(
     const sellerGst = validateIndianGstin(bill.sellerGstin);
     const buyerGst = validateIndianGstin(bill.buyerGstin);
     const gstTreatment = sellerGst.isValid ? 'vat_registered' : 'unregistered';
-    const sourceState = sellerGst.stateCode || bill.placeOfSupply || '';
-    const destState = buyerGst.stateCode || sourceState || '';
-    const dueDate = bill.extraHeaderFields?.dueDate || (bill as any).dueDate || bill.billDate;
-    const poNumber = bill.extraHeaderFields?.poNumber || (bill as any).poNumber || '';
-    const currency = bill.extraHeaderFields?.currency || (bill as any).currency || 'INR';
+    const sourceState = sellerGst.stateCode || bill.supplierState || bill.placeOfSupply || '';
+    const destState = buyerGst.stateCode || bill.buyerState || sourceState || '';
+    const dueDate = bill.dueDate || bill.extraHeaderFields?.dueDate || bill.billDate;
+    const poNumber = bill.poNumber || bill.extraHeaderFields?.poNumber || '';
+    const currency = bill.currency || bill.extraHeaderFields?.currency || 'INR';
 
     const items =
       bill.items && bill.items.length > 0
@@ -598,7 +600,7 @@ export function exportBusyCompatibleExcel(
         'Purc Type': purcType,
         'Party Name': bill.shopName,
         'Party GSTIN': sellerGst.normalized || bill.sellerGstin,
-        'Party State': sellerGst.stateName || bill.placeOfSupply || '',
+        'Party State': sellerGst.stateName || bill.supplierState || bill.placeOfSupply || '',
         'Bill No.': bill.invoiceNumber,
         'Bill Date': vchDate,
         'Item Name': item.itemName,

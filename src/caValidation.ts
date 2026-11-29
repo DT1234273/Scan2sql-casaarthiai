@@ -1,4 +1,9 @@
 import type { NoSQLBillRecord, NoSQLBillItem, ColumnDefinition } from './App';
+import {
+  getLowConfidenceEvidenceFields,
+  stripFieldEvidenceForAccountingExport,
+  type FieldEvidenceMap,
+} from './fieldEvidence';
 
 export const INDIAN_GST_STATE_CODES: Record<string, string> = {
   '01': 'Jammu & Kashmir',
@@ -164,6 +169,7 @@ export interface BillAuditResult {
   expectedGrandTotal: number;
   mathVariance: number;
   isLowConfidence: boolean;
+  lowConfidenceFields: Array<{ fieldKey: string; confidenceValue: number }>;
   missingMandatoryFields: string[];
   flags: Array<{
     severity: 'ok' | 'warning' | 'error';
@@ -185,6 +191,7 @@ export function auditBillDraftOrRecord(
     discountAmount: number;
     grandTotal: number;
     confidence: number;
+    fieldEvidence?: FieldEvidenceMap;
   },
   existingBills: NoSQLBillRecord[]
 ): BillAuditResult {
@@ -278,8 +285,21 @@ export function auditBillDraftOrRecord(
   if (isLowConfidence) {
     flags.push({
       severity: 'warning',
-      label: `Low OCR Confidence (${Number(draft.confidence).toFixed(0)}%)`,
-      detail: 'Scan quality is below 80%. Please verify invoice number and tax amounts manually.',
+      label: `Low Global Score (${Number(draft.confidence).toFixed(0)}/100 — uncalibrated)`,
+      detail: 'Global engine/model score is below 80. Please verify invoice number and tax amounts manually.',
+    });
+  }
+
+  const lowConfidenceFields = getLowConfidenceEvidenceFields(draft.fieldEvidence).map((item) => ({
+    fieldKey: item.fieldKey,
+    confidenceValue: item.confidenceValue,
+  }));
+
+  if (lowConfidenceFields.length > 0) {
+    flags.push({
+      severity: 'warning',
+      label: `Low Field Score (${lowConfidenceFields.length} field${lowConfidenceFields.length > 1 ? 's' : ''} uncalibrated)`,
+      detail: `Review flagged field(s): ${lowConfidenceFields.map((f) => f.fieldKey).join(', ')}. Engine/model scores are uncalibrated and require human verification.`,
     });
   }
 
@@ -300,6 +320,7 @@ export function auditBillDraftOrRecord(
     expectedGrandTotal,
     mathVariance,
     isLowConfidence,
+    lowConfidenceFields,
     missingMandatoryFields,
     flags,
   };
@@ -422,7 +443,7 @@ export function exportBillsToJsonFile(bills: NoSQLBillRecord[], filename: string
       totalGstAmount: Number(bills.reduce((s, b) => s + (Number(b.taxAmount) || 0), 0).toFixed(2)),
       totalGrandAmount: Number(bills.reduce((s, b) => s + (Number(b.grandTotal) || 0), 0).toFixed(2)),
     },
-    invoices: bills,
+    invoices: bills.map(stripFieldEvidenceForAccountingExport),
   };
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });

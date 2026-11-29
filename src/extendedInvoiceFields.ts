@@ -5,6 +5,10 @@ import {
   type BillAuditTrailEntry,
   type ExtendedInvoiceFields,
 } from './caWorkspaceTypes';
+import {
+  decodeFieldEvidenceFromWire,
+  encodeFieldEvidenceForWire,
+} from './fieldEvidence';
 
 export const EXTENDED_STRING_FIELD_KEYS = [
   'irn',
@@ -427,6 +431,7 @@ const INTERNAL_EXTRA_META_KEYS = new Set([
   '__uiApprovalStatus',
   '__needsReview',
   '__ext',
+  '__ev',
 ]);
 
 export function normalizeApprovalStatusForFirestore(
@@ -518,7 +523,8 @@ export function serializeExtraHeaderFieldsJson(
   const buildCandidate = (
     userExtras: Record<string, string>,
     ext: Partial<ExtendedInvoiceFields>,
-    auditEntries: BillAuditTrailEntry[]
+    auditEntries: BillAuditTrailEntry[],
+    encodedEvidence?: Record<string, unknown>
   ): Record<string, unknown> => {
     const obj: Record<string, unknown> = {
       ...userExtras,
@@ -534,6 +540,9 @@ export function serializeExtraHeaderFieldsJson(
     if (Object.keys(ext).length > 0) {
       obj.__ext = ext;
     }
+    if (encodedEvidence && Object.keys(encodedEvidence).length > 0) {
+      obj.__ev = encodedEvidence;
+    }
     return obj;
   };
 
@@ -547,16 +556,31 @@ export function serializeExtraHeaderFieldsJson(
     return null;
   };
 
-  // Attempt 1: Full fidelity payload
-  const attempt1 = tryStringify(buildCandidate(cleanUserExtras, extendedFields, auditArray));
+  const fullEvidence = encodeFieldEvidenceForWire(bill.fieldEvidence, {
+    maxSnippetLen: 120,
+    includeItemRows: true,
+    includeSnippets: true,
+  });
+
+  // Attempt 1: Full fidelity payload (extended fields + full field provenance + audit)
+  const attempt1 = tryStringify(
+    buildCandidate(cleanUserExtras, extendedFields, auditArray, fullEvidence)
+  );
   if (attempt1) return attempt1;
 
-  // Attempt 2: Trim audit trail to latest 10 entries
+  // Attempt 2: Compact snippets (72 chars) + latest 10 audit entries
   const trimmedAudit = auditArray.slice(-10);
-  const attempt2 = tryStringify(buildCandidate(cleanUserExtras, extendedFields, trimmedAudit));
+  const compactEvidence = encodeFieldEvidenceForWire(bill.fieldEvidence, {
+    maxSnippetLen: 72,
+    includeItemRows: true,
+    includeSnippets: true,
+  });
+  const attempt2 = tryStringify(
+    buildCandidate(cleanUserExtras, extendedFields, trimmedAudit, compactEvidence)
+  );
   if (attempt2) return attempt2;
 
-  // Attempt 3: Clamp verbose QR / address text while keeping all 21 extended fields present
+  // Attempt 3: Clamp verbose QR / address text + scalar field provenance with snippets
   const compactExt: Partial<ExtendedInvoiceFields> = { ...extendedFields };
   if (typeof compactExt.eInvoiceQr === 'string' && compactExt.eInvoiceQr.length > 1500) {
     compactExt.eInvoiceQr = compactExt.eInvoiceQr.slice(0, 1500);
@@ -567,12 +591,27 @@ export function serializeExtraHeaderFieldsJson(
   if (typeof compactExt.buyerAddress === 'string' && compactExt.buyerAddress.length > 500) {
     compactExt.buyerAddress = compactExt.buyerAddress.slice(0, 500);
   }
-  const attempt3 = tryStringify(buildCandidate(cleanUserExtras, compactExt, trimmedAudit.slice(-3)));
+  const scalarEvidence = encodeFieldEvidenceForWire(bill.fieldEvidence, {
+    maxSnippetLen: 64,
+    includeItemRows: false,
+    includeSnippets: true,
+  });
+  const attempt3 = tryStringify(
+    buildCandidate(cleanUserExtras, compactExt, trimmedAudit.slice(-3), scalarEvidence)
+  );
   if (attempt3) return attempt3;
 
-  // Attempt 4: Preserve extended fields & core metadata over oversized custom headers
-  const attempt4 = tryStringify(buildCandidate({}, compactExt, []));
+  // Attempt 4: Preserve extended fields + snippet-free provenance over oversized custom headers
+  const minimalEvidence = encodeFieldEvidenceForWire(bill.fieldEvidence, {
+    includeItemRows: false,
+    includeSnippets: false,
+  });
+  const attempt4 = tryStringify(buildCandidate({}, compactExt, [], minimalEvidence));
   if (attempt4) return attempt4;
+
+  // Attempt 5: Preserve extended fields & core metadata
+  const attempt5 = tryStringify(buildCandidate({}, compactExt, []));
+  if (attempt5) return attempt5;
 
   return '{}';
 }
@@ -764,6 +803,8 @@ export function parseFirestoreBillDocument(
       ? d.needsReview
       : undefined;
 
+  const hydratedFieldEvidence = decodeFieldEvidenceFromWire(rawExtraObj.__ev ?? d.fieldEvidence);
+
   return {
     id: String(d.id || docId),
     clientId: resolvedClientId,
@@ -794,6 +835,7 @@ export function parseFirestoreBillDocument(
     ...(resolvedNeedsReview !== undefined ? { needsReview: resolvedNeedsReview } : {}),
     ...(auditTrail !== undefined ? { auditTrail } : {}),
     ...extendedFields,
+    ...(hydratedFieldEvidence ? { fieldEvidence: hydratedFieldEvidence } : {}),
   };
 }
 

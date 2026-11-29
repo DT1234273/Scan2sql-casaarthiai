@@ -567,3 +567,59 @@ test('9. Local Tesseract fallback does not invent extended AI-only fields when t
   assert.strictEqual(afterLocalRescan.otherCharges, undefined);
   assert.strictEqual(afterLocalRescan.isBillOfEntry, undefined);
 });
+
+test('10. Both server.ts and api/index.ts request all 21 extended fields without silent PAN derivation', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const rootDir = process.cwd();
+  const serverSrc = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf-8');
+  const vercelApiSrc = fs.readFileSync(path.join(rootDir, 'api/index.ts'), 'utf-8');
+
+  for (const fieldKey of ALL_EXTENDED_INVOICE_FIELD_KEYS) {
+    assert.ok(
+      serverSrc.includes(`"${fieldKey}"`),
+      `server.ts extraction prompt is missing extended field "${fieldKey}"`
+    );
+    assert.ok(
+      vercelApiSrc.includes(`"${fieldKey}"`),
+      `api/index.ts extraction prompt is missing extended field "${fieldKey}"`
+    );
+  }
+
+  // Ensure neither backend prompt instructs Gemini to silently derive supplierPan from sellerGstin
+  assert.equal(serverSrc.includes('derive characters 3..12 from sellerGstin'), false);
+  assert.equal(vercelApiSrc.includes('derive characters 3..12 from sellerGstin'), false);
+
+  // Ensure both endpoints emit structured fallbackReason codes on fallback
+  assert.ok(serverSrc.includes("fallbackReason: 'MISSING_API_KEY'"));
+  assert.ok(vercelApiSrc.includes("fallbackReason: 'MISSING_API_KEY'"));
+  assert.ok(serverSrc.includes("'AI_TIMEOUT'"));
+  assert.ok(vercelApiSrc.includes("'AI_TIMEOUT'"));
+});
+
+test('11. Tally XML export prioritizes top-level Day 2 extended fields (including otherCharges: 0 and supplierState) over stale extraHeaderFields', () => {
+  const billWithZeroOverride = makeSyntheticBill({
+    id: 'BILL-ZERO-OVERRIDE',
+    sellerGstin: '',
+    placeOfSupply: '',
+    supplierState: 'Gujarat',
+    subtotal: 1000,
+    igstAmount: 180,
+    taxAmount: 180,
+    grandTotal: 1180,
+    approvalStatus: 'approved',
+    otherCharges: 0,
+    extraHeaderFields: { otherCharges: '250' },
+  });
+
+  const validation = validateBillsForTallyExport([billWithZeroOverride], DEFAULT_TALLY_SETTINGS);
+  assert.equal(validation.blockedIssues.length, 0);
+  assert.equal(validation.validBills.length, 1);
+
+  const xml = generateTallyPrimeXml([billWithZeroOverride], DEFAULT_TALLY_SETTINGS);
+  assert.ok(xml.includes('<STATENAME>Gujarat</STATENAME>'));
+  const voucherXml = xml.slice(xml.indexOf('<VOUCHER'));
+  assert.equal(voucherXml.includes('Freight &amp; Other Charges'), false);
+  assert.equal(voucherXml.includes('-250.00'), false);
+});
+

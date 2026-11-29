@@ -128,6 +128,19 @@ import {
   LedgerSutraRouteView,
   LedgerSutraFooter,
 } from './components/LedgerSutraMarketing';
+import { FieldEvidenceBadge } from './components/FieldEvidenceBadge';
+import {
+  type FieldEvidenceMap,
+  type PdfPageEvidence,
+  type TesseractPageEvidence,
+  extractStructuredPdfPageEvidence,
+  buildTesseractPageEvidence,
+  buildGeminiFieldEvidenceMap,
+  parseFallbackBillWithEvidence,
+  recordManualFieldEdit,
+  mergeFieldEvidenceForEditor,
+  mergeBillFieldEvidenceForDuplicate,
+} from './fieldEvidence';
 
 // Configure PDF.js worker for browser rendering & coordinate text extraction
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -135,7 +148,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 // ---------------------------------------------------------------------------
 // Types & Dynamic Schema Interfaces
 // ---------------------------------------------------------------------------
-type DocType = 'NORMAL_DOCUMENT' | 'SHOP_BILL';
+export type DocType = 'NORMAL_DOCUMENT' | 'SHOP_BILL';
 type UserProfileMode = 'normal_user' | 'ca_mode';
 
 export interface NoSQLBillItem {
@@ -207,6 +220,8 @@ export interface NoSQLBillRecord {
   boeNumber?: string;
   boeDate?: string;
   portCode?: string;
+  /** Separate field-level extraction provenance & review metadata (does not alter accounting fields) */
+  fieldEvidence?: FieldEvidenceMap;
 }
 
 export interface SavedDocumentRecord {
@@ -361,80 +376,12 @@ const STORAGE_KEYS = {
 // High-Precision Coordinate-Aware PDF Text Reconstruction + Image Contrast Enhancer
 // ---------------------------------------------------------------------------
 function extractCoordinateSortedTextFromPdfItems(items: any[]): string {
-  const validItems = items.filter(
-    (it) => typeof it.str === 'string' && it.str.length > 0 && Array.isArray(it.transform)
-  );
-  if (validItems.length === 0) return '';
-
-  interface PdfChunk {
-    x: number;
-    width: number;
-    fontSize: number;
-    text: string;
-  }
-
-  interface LineBucket {
-    y: number;
-    fontSize: number;
-    chunks: PdfChunk[];
-  }
-  const lines: LineBucket[] = [];
-
-  for (const item of validItems) {
-    const text = String(item.str);
-    if (!text.trim() && text.length === 0) continue;
-    const x = Number(item.transform[4]) || 0;
-    const y = Number(item.transform[5]) || 0;
-    const fontSize = Math.max(6, Math.abs(Number(item.transform[0]) || Number(item.height) || 10));
-    const width = Number(item.width) > 0 ? Number(item.width) : text.length * fontSize * 0.52;
-
-    // Group items on the same horizontal baseline within 40% of font height
-    const tolerance = Math.max(3.5, fontSize * 0.42);
-    let bucket = lines.find((b) => Math.abs(b.y - y) <= tolerance);
-    if (!bucket) {
-      bucket = { y, fontSize, chunks: [] };
-      lines.push(bucket);
-    }
-    bucket.chunks.push({ x, width, fontSize, text });
-  }
-
-  // Sort top-to-bottom (descending Y in PDF coordinate space)
-  lines.sort((a, b) => b.y - a.y);
-
-  const formattedLines: string[] = [];
-  let prevLineY: number | null = null;
-
-  for (const line of lines) {
-    line.chunks.sort((a, b) => a.x - b.x);
-    let lineStr = '';
-    let prevRightX: number | null = null;
-
-    for (const chunk of line.chunks) {
-      if (prevRightX !== null) {
-        const gap = chunk.x - prevRightX;
-        if (gap > chunk.fontSize * 2.4) {
-          lineStr += '  |  '; // Clear table column boundary
-        } else if (gap > chunk.fontSize * 0.22) {
-          if (!lineStr.endsWith(' ') && !chunk.text.startsWith(' ')) {
-            lineStr += ' ';
-          }
-        }
-      }
-      lineStr += chunk.text;
-      prevRightX = chunk.x + chunk.width;
-    }
-
-    const trimmed = lineStr.replace(/\s+\|\s+$/g, '').trim();
-    if (trimmed) {
-      if (prevLineY !== null && prevLineY - line.y > line.fontSize * 2.2) {
-        formattedLines.push(''); // Paragraph / section break
-      }
-      formattedLines.push(trimmed);
-      prevLineY = line.y;
-    }
-  }
-
-  return formattedLines.join('\n');
+  return extractStructuredPdfPageEvidence({
+    pageNumber: 1,
+    pageWidth: 0,
+    pageHeight: 0,
+    items,
+  }).formattedText;
 }
 
 /**
@@ -498,8 +445,9 @@ async function enhanceImageForSharpOcr(dataUrl: string): Promise<string> {
 async function recognizePageTextOptimal(
   imageSource: string,
   lang: string,
+  pageNumber = 1,
   onProgress?: (progress: number) => void
-): Promise<string> {
+): Promise<TesseractPageEvidence> {
   let worker: Tesseract.Worker | null = null;
   try {
     worker = await Tesseract.createWorker(lang, 1, {
@@ -513,9 +461,12 @@ async function recognizePageTextOptimal(
       tessedit_pageseg_mode: '4' as any,
     });
     const { data } = await worker.recognize(imageSource);
-    const text = data?.text ? data.text.trim() : '';
-    if (text.length >= 15) {
-      return text;
+    const structured = buildTesseractPageEvidence({
+      pageNumber,
+      data: data as any,
+    });
+    if (structured.text.length >= 15) {
+      return structured;
     }
   } catch {
     // Fallback to default recognize below
@@ -536,261 +487,21 @@ async function recognizePageTextOptimal(
       }
     },
   });
-  return fallbackRes.data?.text ? fallbackRes.data.text.trim() : '';
+  return buildTesseractPageEvidence({
+    pageNumber,
+    data: fallbackRes.data as any,
+  });
 }
 
-function parseFallbackBillFromRawText(rawText: string, fileName: string) {
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  const lower = rawText.toLowerCase();
-  const billKeywords = [
-    'invoice',
-    'gstin',
-    'tax',
-    'total',
-    'bill',
-    'receipt',
-    'qty',
-    'rate',
-    'price',
-    'amount',
-    'subtotal',
-    'cgst',
-    'sgst',
-    'hsn',
-    'mrp',
-    'cash memo',
-    'rs',
-    '₹',
-  ];
-  let keywordHits = 0;
-  for (const kw of billKeywords) {
-    if (lower.includes(kw)) keywordHits++;
+function parseFallbackBillFromRawText(
+  rawText: string,
+  fileName: string,
+  options?: {
+    pdfPages?: PdfPageEvidence[];
+    tesseractPages?: TesseractPageEvidence[];
   }
-  const docType: DocType = keywordHits >= 2 ? 'SHOP_BILL' : 'NORMAL_DOCUMENT';
-
-  const ignoreHeaderRegex =
-    /^(tax invoice|invoice|cash memo|receipt|bill of supply|original|duplicate|date|time|gstin|mobile|phone|tel|=== page|demo sample|not a real|synthetic data|shop\s*\d|\d+\s+market|plot\s*\d|unit\s*\d|civil\s*lines|fc\s*road|main\s*market)/i;
-
-  let shopName = '';
-  for (const line of lines.slice(0, 8)) {
-    const cleanedLine = line.replace(/[*_#|«»=-]+/g, ' ').replace(/\s+/g, ' ').trim();
-    if (
-      cleanedLine.length >= 3 &&
-      !ignoreHeaderRegex.test(cleanedLine) &&
-      !/demo\s*sample|not\s*a\s*real\s*invoice|synthetic\s*data/i.test(cleanedLine)
-    ) {
-      shopName = cleanedLine;
-      break;
-    }
-  }
-  if (!shopName) shopName = fileName.replace(/\.[^.]+$/, '');
-
-  // Support exact GSTINs as well as minor OCR character confusions (e.g. '24FGHI)5678K1Z2' -> '24FGHIJ5678K1Z2')
-  const gstinMatches = rawText.match(/\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b/gi) || [];
-  let sellerGstin = gstinMatches[0] ? gstinMatches[0].toUpperCase() : '';
-  const buyerGstin = gstinMatches[1] ? gstinMatches[1].toUpperCase() : '';
-  if (!sellerGstin) {
-    const fuzzyGstinMatch = rawText.match(/GSTIN\s*[:.-]?\s*([0-9A-Z)!I|l]{15})/i);
-    if (fuzzyGstinMatch?.[1]) {
-      sellerGstin = fuzzyGstinMatch[1]
-        .toUpperCase()
-        .replace(/\)/g, 'J')
-        .replace(/[|!l]/g, '1');
-    }
-  }
-
-  let invoiceNumber = '';
-  const invMatch =
-    rawText.match(
-      /(?:invoice\s*(?:no|number|#)?|bill\s*(?:no|number|#)?|receipt\s*(?:no|#)?|inv\s*(?:no|#)?|voucher\s*no)\s*[:.-]\s*([A-Za-z0-9/_-]{2,25})/i
-    ) || rawText.match(/(?:no|inv)\s*[:.-]\s*([A-Za-z0-9/_-]{3,20})/i);
-  if (invMatch?.[1]) {
-    invoiceNumber = invMatch[1].trim();
-  }
-
-  let billDate = new Date().toISOString().slice(0, 10);
-  const isoMatch = rawText.match(/\b(20\d{2}[-/.](?:0[1-9]|1[0-2])[-/.](?:0[1-9]|[12]\d|3[01]))\b/);
-  const dmyMatch = rawText.match(/\b(0?[1-9]|[12]\d|3[01])[-/.](0?[1-9]|1[0-2])[-/.](20\d{2}|\d{2})\b/);
-  if (isoMatch) {
-    billDate = isoMatch[1].replace(/[/.]/g, '-');
-  } else if (dmyMatch) {
-    const day = dmyMatch[1].padStart(2, '0');
-    const month = dmyMatch[2].padStart(2, '0');
-    const year = dmyMatch[3].length === 2 ? `20${dmyMatch[3]}` : dmyMatch[3];
-    billDate = `${year}-${month}-${day}`;
-  }
-
-  const parseNum = (val?: string) => {
-    if (!val) return 0;
-    const m = String(val).replace(/,/g, '').match(/\d+(?:\.\d+)?/);
-    if (!m) return 0;
-    const num = parseFloat(m[0]);
-    return Number.isFinite(num) ? num : 0;
-  };
-
-  const billItems: NoSQLBillItem[] = [];
-  const ignoreLineRegex =
-    /(?:subtotal|sub\s*total|उप-योग|कुल\s*छूट|कुल\s*राशि|कुल\s*योग|total\s*tax|tax\s*\/\s*gst|tax\s*\|\s*gst|cgst|sgst|igst|vat|grand\s*total|net\s*amount|amount\s*payable|total\s*taxable|balance|change|payment|cashier|thank\s*you|धन्यवाद|gstin|invoice\s*no|invoice\s*:|bill\s*no|date\s*:|time\s*:|phone|mobile|address|discount|round\s*off|bank|ifsc|terms|signatory|demo\s*sample|not\s*a\s*real|synthetic\s*data|central\s*plaza|market\s*road|sg\s*highway|industrial\s*estate|doctor\s*:|customer\s*:|buyer\s*:|place\s*of\s*supply)/i;
-
-  for (const line of lines) {
-    if (ignoreLineRegex.test(line)) continue;
-    if (/^(item|description|particulars|वस्तु|दवा|sl\s*no|sr\s*no|qty|quantity|rate|price|amount|hsn)\b/i.test(line)) {
-      continue;
-    }
-
-    // 1) High-precision trailing price-pair matcher:
-    // Matches lines ending with [Qty or OCR '1' token] [Currency/Noise?] [UnitPrice] [Currency/Noise?] [LineTotal]
-    // Handles OCR variations of ₹ such as %, $, ¥, z, X, Rs, or leading '3'/'7' merged into unitPrice,
-    // and OCR variations of Qty '1' such as 'a', 'at', 'i', 'l', '|' on tilted bills.
-    const priceTailMatch = line.match(
-      /^(.+?)\s+(?:(\d{4,8})\s+)?(?:(\d+(?:\.\d+)?)|([a-zA-Z|!]{1,2}))\s*(?:x|X|\s)\s*(?:[₹$¥€£%zZxXrRsS.?]+\s*)?(\d+(?:,\d{3})*(?:\.\d{1,2}))\s+(?:[₹$¥€£%zZxXrRsS.?]+\s*)?(\d+(?:,\d{3})*(?:\.\d{1,2}))$/
-    );
-    if (priceTailMatch) {
-      let itemName = priceTailMatch[1].replace(/^[\d.)\s-]+/, '').trim();
-      let hsnSac = priceTailMatch[2] ? priceTailMatch[2].trim() : '';
-      let quantity = priceTailMatch[3] ? parseNum(priceTailMatch[3]) : 0;
-      let unitPrice = parseNum(priceTailMatch[5]);
-      const lineTotal = parseNum(priceTailMatch[6]);
-
-      // Extract inline "(HSN 8471)" if present in itemName
-      const inlineHsn = itemName.match(/\(?\bHSN\s*[:.-]?\s*(\d{4,8})\)?/i);
-      if (inlineHsn?.[1]) {
-        hsnSac = hsnSac || inlineHsn[1];
-        itemName = itemName.replace(inlineHsn[0], '').trim();
-      }
-
-      if (itemName.length >= 2 && /[A-Za-z\u0900-\u097F]/.test(itemName) && lineTotal > 0) {
-        // Mathematical Self-Healing A:
-        // If ₹ was OCR'd as a leading digit on unitPrice (e.g., "₹ 149.00" -> "3149.00" while lineTotal is 298.00 and qty is 2)
-        if (unitPrice > lineTotal && quantity >= 1) {
-          const expectedRate = Number((lineTotal / quantity).toFixed(2));
-          if (expectedRate > 0) {
-            unitPrice = expectedRate;
-          }
-        }
-        // Mathematical Self-Healing B:
-        // If quantity was misread as a letter ('a'/'at' -> 0) or wrong digit ('4' when unitPrice=48 and lineTotal=48)
-        if (unitPrice > 0 && lineTotal >= unitPrice) {
-          const ratio = lineTotal / unitPrice;
-          if (quantity <= 0 || Math.abs(quantity * unitPrice - lineTotal) > 0.5) {
-            if (Math.abs(ratio - Math.round(ratio)) < 0.02 && Math.round(ratio) >= 1 && Math.round(ratio) <= 1000) {
-              quantity = Math.round(ratio);
-            }
-          }
-        }
-        if (quantity <= 0) quantity = 1;
-        if (unitPrice <= 0) unitPrice = Number((lineTotal / quantity).toFixed(2));
-
-        billItems.push({
-          id: `item-${Date.now()}-${billItems.length}`,
-          itemName,
-          hsnSac,
-          quantity,
-          unit: 'PCS',
-          unitPrice,
-          discount: 0,
-          taxableValue: lineTotal,
-          gstRate: 0,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          lineTotal,
-          extraColumns: {},
-        });
-        continue;
-      }
-    }
-
-    // 2) Pipe-delimited "|" or multi-space tabular fallback
-    const cols = line
-      .split(/\s*\|\s*|\s{2,}/)
-      .map((c) => c.trim())
-      .filter(Boolean);
-    if (cols.length >= 2) {
-      const numericCols = cols
-        .slice(1)
-        .map((c) => parseNum(c))
-        .filter((n) => n > 0);
-      const nameCandidate = cols[0].replace(/^\d+[.)\s-]+/, '').trim();
-      if (nameCandidate.length >= 2 && /[A-Za-z\u0900-\u097F]/.test(nameCandidate) && numericCols.length >= 1) {
-        const lineTotal = numericCols[numericCols.length - 1];
-        let qty = numericCols.length >= 2 && numericCols[0] < 1000 ? numericCols[0] : 1;
-        let unitPrice = numericCols.length >= 3 ? numericCols[numericCols.length - 2] : Number((lineTotal / (qty || 1)).toFixed(2));
-        if (unitPrice > lineTotal && qty >= 1) {
-          unitPrice = Number((lineTotal / qty).toFixed(2));
-        }
-        if (unitPrice > 0 && Math.abs(qty * unitPrice - lineTotal) > 0.5) {
-          const ratio = lineTotal / unitPrice;
-          if (Math.abs(ratio - Math.round(ratio)) < 0.02 && Math.round(ratio) >= 1) {
-            qty = Math.round(ratio);
-          }
-        }
-        billItems.push({
-          id: `item-${Date.now()}-${billItems.length}`,
-          itemName: nameCandidate,
-          hsnSac: '',
-          quantity: qty,
-          unit: 'PCS',
-          unitPrice,
-          discount: 0,
-          taxableValue: lineTotal,
-          gstRate: 0,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          lineTotal,
-          extraColumns: {},
-        });
-      }
-    }
-  }
-
-  const grandMatch = rawText.match(
-    /(?:grand\s*total|कुल\s*राशि|कुल\s*योग|net\s*payable|total\s*amount|amount\s*payable)\s*[:₹$¥%xXRs.\s|-]*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i
-  );
-  const subtotalMatch = rawText.match(
-    /(?:subtotal|sub\s*total|total\s*taxable\s*value)\s*[:₹$¥%xXRs.\s|-]*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i
-  );
-  const taxMatch = rawText.match(
-    /(?:tax\s*\/\s*gst|tax\s*\|\s*gst|total\s*tax|tax\s*amount)\s*[:₹$¥%xXRs.\s|-]*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i
-  );
-  const cgstMatch = rawText.match(/cgst(?:\s*@?\s*\(?[\d.]+%?\)?)?\s*[:₹$¥%xXRs.\s|-]*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i);
-  const sgstMatch = rawText.match(/sgst(?:\s*@?\s*\(?[\d.]+%?\)?)?\s*[:₹$¥%xXRs.\s|-]*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i);
-
-  const itemsSum = Number(billItems.reduce((s, i) => s + i.lineTotal, 0).toFixed(2));
-  const parsedCgst = cgstMatch ? parseNum(cgstMatch[1]) : 0;
-  const parsedSgst = sgstMatch ? parseNum(sgstMatch[1]) : 0;
-  const taxAmount = taxMatch
-    ? parseNum(taxMatch[1])
-    : Number((parsedCgst + parsedSgst).toFixed(2));
-  const subtotal = subtotalMatch ? parseNum(subtotalMatch[1]) : itemsSum;
-  const grandTotal = grandMatch ? parseNum(grandMatch[1]) : Number(((subtotal || itemsSum) + taxAmount).toFixed(2));
-
-  return {
-    docType,
-    shopName,
-    sellerGstin,
-    buyerName: '',
-    buyerGstin,
-    invoiceNumber: invoiceNumber || `INV-${Date.now().toString().slice(-5)}`,
-    billDate,
-    placeOfSupply: '',
-    voucherType: 'Tax Invoice',
-    paymentMode: /card/i.test(rawText) ? 'Card' : /neft|rtgs/i.test(rawText) ? 'NEFT' : 'Cash / UPI',
-    subtotal: subtotal || grandTotal,
-    cgstAmount: parsedCgst || Number((taxAmount / 2).toFixed(2)),
-    sgstAmount: parsedSgst || Number((taxAmount / 2).toFixed(2)),
-    igstAmount: 0,
-    taxAmount,
-    discountAmount: 0,
-    grandTotal,
-    extraHeaderFields: {} as Record<string, string>,
-    billItems,
-  };
+) {
+  return parseFallbackBillWithEvidence(rawText, fileName, options);
 }
 
 export interface AppLaunchProps {
@@ -917,6 +628,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   const [scanStepIndex, setScanStepIndex] = useState(0);
   const [ocrProgressPercent, setOcrProgressPercent] = useState<number>(0);
   const [batchStatusText, setBatchStatusText] = useState<string>('');
+  const [extractionNotices, setExtractionNotices] = useState<string[]>([]);
   const [ocrLang, setOcrLang] = useState<'eng+hin' | 'eng' | 'hin'>('eng+hin');
   const [autoAppendToMaster, setAutoAppendToMaster] = useState<boolean>(true);
 
@@ -1023,6 +735,31 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setBoeDate(next.boeDate);
     setPortCode(next.portCode);
   }, []);
+
+  // Day 3: Field-level extraction provenance & review metadata (stored separately from values)
+  const [fieldEvidence, setFieldEvidence] = useState<FieldEvidenceMap>({});
+  const fieldEvidenceRef = useRef<FieldEvidenceMap>(fieldEvidence);
+  fieldEvidenceRef.current = fieldEvidence;
+
+  const applyFieldEvidenceState = useCallback((next: FieldEvidenceMap) => {
+    fieldEvidenceRef.current = next;
+    setFieldEvidence(next);
+  }, []);
+
+  const markManualFieldChange = useCallback(
+    (fieldKey: string, previousValue: unknown, nextValue: unknown) => {
+      const updated = recordManualFieldEdit({
+        currentEvidence: fieldEvidenceRef.current,
+        fieldKey,
+        previousValue,
+        nextValue,
+      });
+      if (updated !== fieldEvidenceRef.current) {
+        applyFieldEvidenceState(updated);
+      }
+    },
+    [applyFieldEvidenceState]
+  );
 
   // Part 1, 3, 4, 5.3, 6 State: Clients, Tally Settings, Team RBAC, API Keys, Live GSTIN Verify
   const [clients, setClients] = useState<CAClientProfile[]>([DEFAULT_CLIENT_PROFILE]);
@@ -1391,7 +1128,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setDiscountAmount(0);
     setPendingDuplicateSave(null);
     applyExtendedEditorState({ ...EMPTY_EXTENDED_EDITOR_STATE });
-  }, [applyExtendedEditorState]);
+    applyFieldEvidenceState({});
+  }, [applyExtendedEditorState, applyFieldEvidenceState]);
 
   const handleSwitchActiveClient = useCallback(
     (nextClientId: string, toastMessage?: string) => {
@@ -1560,14 +1298,21 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         extraHeaderFields: Record<string, string>;
         billItems: NoSQLBillItem[];
         extendedFields?: Partial<ExtendedInvoiceFields>;
+        fieldEvidence?: FieldEvidenceMap;
       },
       shouldAutoSaveToMaster: boolean,
       options?: { isSameDraftRescan?: boolean; draftKey?: string }
     ) => {
+      const isSameDraft = Boolean(options?.isSameDraftRescan);
       const nextExtended = mergeExtendedFieldsForEditor({
         extracted: result.extendedFields || {},
         current: currentExtendedStateRef.current,
-        isSameDraftRescan: Boolean(options?.isSameDraftRescan),
+        isSameDraftRescan: isSameDraft,
+      });
+      const nextFieldEvidence = mergeFieldEvidenceForEditor({
+        incoming: result.fieldEvidence || {},
+        current: fieldEvidenceRef.current,
+        isSameDraftRescan: isSameDraft,
       });
       activeDraftIdentityRef.current =
         options?.draftKey || `${fileName}::${result.invoiceNumber || ''}::${Date.now()}`;
@@ -1592,6 +1337,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       setTaxAmount(result.taxAmount || 0);
       setDiscountAmount(result.discountAmount || 0);
       applyExtendedEditorState(nextExtended);
+      applyFieldEvidenceState(nextFieldEvidence);
 
       // Auto-enable any newly discovered dynamic columns
       const newDynKeys: string[] = [];
@@ -1639,10 +1385,15 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             discountAmount: result.discountAmount || 0,
             grandTotal: result.grandTotal || result.subtotal || 0,
             confidence: result.confidence,
+            fieldEvidence: nextFieldEvidence,
           },
           []
         );
-        const autoNeedsReview = auditCheck.status !== 'VERIFIED' || (result.confidence || 100) < 85;
+        const autoNeedsReview =
+          auditCheck.status !== 'VERIFIED' ||
+          !Number.isFinite(result.confidence) ||
+          result.confidence <= 0 ||
+          result.confidence < 85;
         const initialApproval: BillApprovalStatus =
           currentFirmRole === 'Staff'
             ? 'Pending Review'
@@ -1689,6 +1440,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             },
           ],
           ...persistedExtended,
+          ...(Object.keys(nextFieldEvidence).length > 0 ? { fieldEvidence: nextFieldEvidence } : {}),
         };
         setSavedBills((prev) => [newBill, ...prev]);
         markBillsAsRecentlyAdded([newBill.id]);
@@ -1700,7 +1452,15 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         }
       }
     },
-    [ocrLang, markBillsAsRecentlyAdded, activeClientId, currentFirmRole, currentUser, applyExtendedEditorState]
+    [
+      ocrLang,
+      markBillsAsRecentlyAdded,
+      activeClientId,
+      currentFirmRole,
+      currentUser,
+      applyExtendedEditorState,
+      applyFieldEvidenceState,
+    ]
   );
 
   // ---------------------------------------------------------------------------
@@ -1713,7 +1473,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     fileName: string;
     fileType: string;
     pageDataUrls: string[];
+    totalPdfPages?: number;
     embeddedCoordinateText: string;
+    pdfPages?: PdfPageEvidence[];
     shouldAutoSave: boolean;
     isSameDraftRescan?: boolean;
     draftKey?: string;
@@ -1723,12 +1485,21 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       fileName,
       fileType,
       pageDataUrls,
+      totalPdfPages,
       embeddedCoordinateText,
+      pdfPages = [],
       shouldAutoSave,
       isSameDraftRescan = false,
       draftKey,
       onProgress,
     } = params;
+
+    const notices: string[] = [];
+    if (typeof totalPdfPages === 'number' && totalPdfPages > pageDataUrls.length) {
+      notices.push(
+        `Multi-page PDF cap: "${fileName}" has ${totalPdfPages} pages; only the first ${pageDataUrls.length} pages were rendered and read (current cap: 5 pages).`
+      );
+    }
 
     setScanStepIndex(1);
     setOcrProgressPercent(35);
@@ -1745,6 +1516,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       mimeType: dataUrl.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png',
       data: dataUrl,
     }));
+
+    let aiFallbackReason: string | null = null;
 
     try {
       const apiRes = await fetch('/api/extract-document', {
@@ -1822,7 +1595,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               : [];
 
             // Cross-check with deterministic line-item parser so no product row is ever missed
-            const fallbackCrossCheck = parseFallbackBillFromRawText(combinedText, fileName);
+            const fallbackCrossCheck = parseFallbackBillFromRawText(combinedText, fileName, { pdfPages });
             const finalItems =
               fallbackCrossCheck.billItems.length > mappedItems.length
                 ? fallbackCrossCheck.billItems
@@ -1859,13 +1632,64 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             const resolvedInvNo = String(
               d.invoiceNumber || fallbackCrossCheck.invoiceNumber || `INV-${Date.now().toString().slice(-5)}`
             );
+            const resolvedSellerGstin = String(d.sellerGstin || fallbackCrossCheck.sellerGstin || '');
+            const resolvedBuyerName = String(d.buyerName || '');
+            const resolvedBuyerGstin = String(d.buyerGstin || fallbackCrossCheck.buyerGstin || '');
+            const resolvedBillDate = String(
+              d.billDate || fallbackCrossCheck.billDate || new Date().toISOString().slice(0, 10)
+            );
+            const resolvedPlaceOfSupply = String(d.placeOfSupply || '');
+            const resolvedVoucherType = String(d.voucherType || 'Tax Invoice');
+            const resolvedPaymentMode = String(d.paymentMode || fallbackCrossCheck.paymentMode || 'Cash / UPI');
+            const resolvedDiscount = Number(d.discountAmount) || 0;
 
             const extractedExtendedFields = extractExtendedFieldsFromBackendResponse(
               d as Record<string, unknown>
             );
 
+            const geminiFieldEvidence = buildGeminiFieldEvidenceMap({
+              extractedValues: {
+                shopName: cleanShopName,
+                sellerGstin: resolvedSellerGstin,
+                buyerName: resolvedBuyerName,
+                buyerGstin: resolvedBuyerGstin,
+                invoiceNumber: resolvedInvNo,
+                billDate: resolvedBillDate,
+                placeOfSupply: resolvedPlaceOfSupply,
+                voucherType: resolvedVoucherType,
+                paymentMode: resolvedPaymentMode,
+                subtotal: subtotalVal,
+                cgstAmount: cgstTotal,
+                sgstAmount: sgstTotal,
+                igstAmount: igstTotal,
+                taxAmount: totalTax,
+                discountAmount: resolvedDiscount,
+                grandTotal: grandTotalVal,
+                ...extractedExtendedFields,
+              },
+              items: finalItems,
+              rawModelFieldEvidence:
+                d.fieldEvidence && typeof d.fieldEvidence === 'object' ? d.fieldEvidence : undefined,
+              pdfPages,
+              totalPages: pageDataUrls.length,
+            });
+
+            if (pageDataUrls.length > 2) {
+              notices.push(
+                `Vision AI image cap: analyzed the first 2 page images out of ${pageDataUrls.length} rendered pages${
+                  embeddedCoordinateText.trim() ? ' (embedded PDF text from rendered pages was also supplied)' : ''
+                }. Verify totals and items on later pages.`
+              );
+            }
+            setExtractionNotices(notices);
+
             setScanStepIndex(3);
             setOcrProgressPercent(100);
+
+            const reportedAiConfidence =
+              Number.isFinite(Number(d.confidence)) && Number(d.confidence) > 0
+                ? Math.min(100, Number(Number(d.confidence).toFixed(1)))
+                : 0;
 
             applyExtractedDataToState(
               fileName,
@@ -1874,75 +1698,139 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               {
                 exactRawText: combinedText,
                 docType: d.docType === 'NORMAL_DOCUMENT' && finalItems.length === 0 ? 'NORMAL_DOCUMENT' : 'SHOP_BILL',
-                confidence: Number(d.confidence) || 98.5,
+                confidence: reportedAiConfidence,
                 shopName: cleanShopName,
-                sellerGstin: String(d.sellerGstin || fallbackCrossCheck.sellerGstin || ''),
-                buyerName: String(d.buyerName || ''),
-                buyerGstin: String(d.buyerGstin || fallbackCrossCheck.buyerGstin || ''),
+                sellerGstin: resolvedSellerGstin,
+                buyerName: resolvedBuyerName,
+                buyerGstin: resolvedBuyerGstin,
                 invoiceNumber: resolvedInvNo,
-                billDate: String(d.billDate || fallbackCrossCheck.billDate || new Date().toISOString().slice(0, 10)),
-                placeOfSupply: String(d.placeOfSupply || ''),
-                voucherType: String(d.voucherType || 'Tax Invoice'),
-                paymentMode: String(d.paymentMode || fallbackCrossCheck.paymentMode || 'Cash / UPI'),
+                billDate: resolvedBillDate,
+                placeOfSupply: resolvedPlaceOfSupply,
+                voucherType: resolvedVoucherType,
+                paymentMode: resolvedPaymentMode,
                 subtotal: subtotalVal,
                 cgstAmount: cgstTotal,
                 sgstAmount: sgstTotal,
                 igstAmount: igstTotal,
                 taxAmount: totalTax,
-                discountAmount: Number(d.discountAmount) || 0,
+                discountAmount: resolvedDiscount,
                 grandTotal: grandTotalVal,
                 extraHeaderFields: extraHeadersObj,
                 billItems: finalItems,
                 extendedFields: extractedExtendedFields,
+                fieldEvidence: geminiFieldEvidence,
               },
               shouldAutoSave,
               { isSameDraftRescan, draftKey }
             );
 
-            onProgress?.(100, shouldAutoSave ? 'Added to Master Excel Sheet' : 'Extraction complete');
+            onProgress?.(
+              100,
+              notices.length > 0
+                ? `${shouldAutoSave ? 'Added to Master Sheet' : 'Extraction complete'} (see page-cap notice)`
+                : shouldAutoSave
+                ? 'Added to Master Excel Sheet'
+                : 'Extraction complete'
+            );
             return {
               shopName: cleanShopName,
               invoiceNumber: resolvedInvNo,
               grandTotal: grandTotalVal,
               itemCount: finalItems.length || 1,
             };
+          } else {
+            aiFallbackReason = 'EMPTY_AI_TEXT';
           }
+        } else {
+          aiFallbackReason = String(json?.fallbackReason || 'AI_UNAVAILABLE');
         }
+      } else {
+        aiFallbackReason = `HTTP_${apiRes.status}`;
       }
-    } catch {
+    } catch (err: unknown) {
       clearTimeout(timeoutId);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      aiFallbackReason = isAbort ? 'CLIENT_TIMEOUT' : 'NETWORK_ERROR';
     }
 
     // ---------------------------------------------------------------------------
-    // GUARANTEED CLIENT-SIDE TESSERACT OCR (PSM 4) + COORDINATE PDF TEXT
-    // Runs whenever the document is a scanned PDF/Image or if AI text was empty
+    // CLIENT-SIDE TESSERACT OCR (PSM 4) + COORDINATE PDF TEXT FALLBACK
+    // Surface explicit fallback reason to reviewer and NEVER silently succeed on empty text
     // ---------------------------------------------------------------------------
+    const fallbackExplanation =
+      aiFallbackReason === 'CLIENT_TIMEOUT' || aiFallbackReason === 'AI_TIMEOUT'
+        ? 'Cloud Vision AI timed out — fell back to local OCR / embedded PDF text parser. Extended GST fields (IRN, bank, BOE) are not auto-extracted in fallback mode; please review carefully.'
+        : aiFallbackReason === 'MISSING_API_KEY'
+        ? 'Cloud Vision AI is not configured on this server — used local OCR / embedded PDF text fallback. Extended GST fields may need manual entry.'
+        : aiFallbackReason === 'AI_PARSE_ERROR'
+        ? 'Cloud Vision AI returned an unreadable structured response — fell back to local OCR / deterministic parser. Please review all fields.'
+        : aiFallbackReason === 'EMPTY_AI_TEXT'
+        ? 'Cloud Vision AI returned insufficient readable text — fell back to local Tesseract OCR. Please verify extracted figures.'
+        : 'Cloud Vision AI was unavailable — fell back to local OCR / embedded PDF text parser. Extended GST fields may need manual entry.';
+    notices.push(fallbackExplanation);
+
     setScanStepIndex(1);
     let fullRawText = embeddedCoordinateText.trim();
+    const tesseractPages: TesseractPageEvidence[] = [];
 
     if (fullRawText.length < 25 && pageDataUrls.length > 0) {
-      onProgress?.(45, 'Running High-DPI Optical Character Recognition...');
+      onProgress?.(45, 'Cloud AI unavailable — running local Tesseract OCR fallback...');
       const pageTexts: string[] = [];
       const pagesToOcr = Math.min(pageDataUrls.length, 3);
+      if (pageDataUrls.length > pagesToOcr) {
+        notices.push(
+          `Local OCR page cap: scanned pages 1–${pagesToOcr} of ${pageDataUrls.length} rendered pages (current local OCR cap: 3 pages).`
+        );
+      }
       for (let i = 0; i < pagesToOcr; i++) {
-        const pageText = await recognizePageTextOptimal(pageDataUrls[i], ocrLang, (progress) => {
-          const pct = Math.min(88, Math.max(45, Math.round(45 + ((i + progress) / pagesToOcr) * 43)));
-          setOcrProgressPercent(pct);
-          onProgress?.(pct, `OCR scanning page ${i + 1} of ${pagesToOcr} (${pct}%)...`);
-        });
-        if (pageText) {
-          pageTexts.push(pagesToOcr > 1 ? `=== Page ${i + 1} ===\n${pageText}` : pageText);
+        const pageEvidence = await recognizePageTextOptimal(
+          pageDataUrls[i],
+          ocrLang,
+          i + 1,
+          (progress) => {
+            const pct = Math.min(88, Math.max(45, Math.round(45 + ((i + progress) / pagesToOcr) * 43)));
+            setOcrProgressPercent(pct);
+            onProgress?.(pct, `Local OCR scanning page ${i + 1} of ${pagesToOcr} (${pct}%)...`);
+          }
+        );
+        tesseractPages.push(pageEvidence);
+        if (pageEvidence.text) {
+          pageTexts.push(pagesToOcr > 1 ? `=== Page ${i + 1} ===\n${pageEvidence.text}` : pageEvidence.text);
         }
       }
       fullRawText = pageTexts.join('\n\n').trim();
     } else {
-      onProgress?.(78, 'Parsing embedded coordinate text & GST columns...');
+      onProgress?.(78, 'Cloud AI fallback — parsing embedded PDF coordinate text...');
       await new Promise((r) => setTimeout(r, 120));
+    }
+
+    if (fullRawText.length < 3) {
+      const failureMsg =
+        'No readable text could be extracted from this file (Cloud AI and local OCR both returned empty text). No blank bill was saved — please upload a clearer scan or retry.';
+      setExtractedText(failureMsg);
+      setConfidenceScore(0);
+      setExtractionNotices([...notices, failureMsg]);
+      setScanStepIndex(3);
+      setOcrProgressPercent(100);
+      onProgress?.(100, 'Extraction failed — no readable text detected');
+      throw new Error(failureMsg);
     }
 
     setScanStepIndex(2);
     onProgress?.(92, 'Structuring GST summary & line items...');
-    const fallbackParsed = parseFallbackBillFromRawText(fullRawText, fileName);
+    const fallbackParsed = parseFallbackBillFromRawText(fullRawText, fileName, {
+      pdfPages,
+      tesseractPages,
+    });
+    const ocrConfValues = tesseractPages
+      .map((p) => p.pageConfidence)
+      .filter((c): c is number => typeof c === 'number' && Number.isFinite(c));
+    const fallbackConfidence =
+      ocrConfValues.length > 0
+        ? Number((ocrConfValues.reduce((a, b) => a + b, 0) / ocrConfValues.length).toFixed(1))
+        : 0;
+
+    setExtractionNotices(notices);
     setScanStepIndex(3);
     setOcrProgressPercent(100);
 
@@ -1952,15 +1840,19 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       pageDataUrls.length,
       {
         ...fallbackParsed,
-        exactRawText: fullRawText || 'No readable text detected in this image.',
-        confidence: 95.0,
+        exactRawText: fullRawText,
+        confidence: fallbackConfidence,
         extendedFields: {},
+        fieldEvidence: fallbackParsed.fieldEvidence,
       },
       shouldAutoSave,
       { isSameDraftRescan, draftKey }
     );
 
-    onProgress?.(100, shouldAutoSave ? 'Added to Master Excel Sheet' : 'Extraction complete');
+    onProgress?.(
+      100,
+      shouldAutoSave ? 'Added via local OCR fallback (Review required)' : 'Local OCR fallback complete (Review required)'
+    );
     return {
       shopName: fallbackParsed.shopName || fileName.replace(/\.[^.]+$/, ''),
       invoiceNumber: fallbackParsed.invoiceNumber || 'INV',
@@ -1980,30 +1872,63 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setOcrProgressPercent(35);
     try {
       const pageTexts: string[] = [];
+      const tesseractPages: TesseractPageEvidence[] = [];
       const pagesToScan = Math.min(previewImages.length, 3);
       for (let i = 0; i < pagesToScan; i++) {
-        const pageText = await recognizePageTextOptimal(previewImages[i], ocrLang, (progress) => {
-          setOcrProgressPercent(Math.round(((i + progress) / pagesToScan) * 100));
-        });
-        if (pageText) {
-          pageTexts.push(pageText);
+        const pageEvidence = await recognizePageTextOptimal(
+          previewImages[i],
+          ocrLang,
+          i + 1,
+          (progress) => {
+            setOcrProgressPercent(Math.round(((i + progress) / pagesToScan) * 100));
+          }
+        );
+        tesseractPages.push(pageEvidence);
+        if (pageEvidence.text) {
+          pageTexts.push(pageEvidence.text);
         }
       }
       const combined = pageTexts.join('\n\n').trim();
+      const rescanNotices: string[] = [];
+      if (previewImages.length > pagesToScan) {
+        rescanNotices.push(
+          `Deep OCR re-scan covered pages 1–${pagesToScan} of ${previewImages.length} rendered pages (local OCR cap: 3 pages).`
+        );
+      }
       if (combined) {
         setExtractedText(combined);
-        const reparsed = parseFallbackBillFromRawText(combined, uploadedFileName || 'Document');
-        if (reparsed.shopName) setShopName(reparsed.shopName);
-        if (reparsed.sellerGstin) setSellerGstin(reparsed.sellerGstin);
-        if (reparsed.invoiceNumber) setInvoiceNumber(reparsed.invoiceNumber);
-        if (reparsed.billDate) setBillDate(reparsed.billDate);
-        if (reparsed.billItems.length > 0) setBillItems(reparsed.billItems);
-        showToast('Successfully re-scanned & extracted all products from document pages!');
+        const reparsed = parseFallbackBillFromRawText(combined, uploadedFileName || 'Document', {
+          tesseractPages,
+        });
+        const existingEvidence = fieldEvidenceRef.current;
+        if (!existingEvidence.shopName?.userEdited && reparsed.shopName) setShopName(reparsed.shopName);
+        if (!existingEvidence.sellerGstin?.userEdited && reparsed.sellerGstin) setSellerGstin(reparsed.sellerGstin);
+        if (!existingEvidence.invoiceNumber?.userEdited && reparsed.invoiceNumber) {
+          setInvoiceNumber(reparsed.invoiceNumber);
+        }
+        if (!existingEvidence.billDate?.userEdited && reparsed.billDate) setBillDate(reparsed.billDate);
+        const anyItemEdited = Object.entries(existingEvidence).some(
+          ([k, ev]) => k.startsWith('items[') && ev?.userEdited
+        );
+        if (!anyItemEdited && reparsed.billItems.length > 0) setBillItems(reparsed.billItems);
+        applyFieldEvidenceState(
+          mergeFieldEvidenceForEditor({
+            incoming: reparsed.fieldEvidence,
+            current: existingEvidence,
+            isSameDraftRescan: true,
+          })
+        );
+        if (rescanNotices.length > 0) setExtractionNotices(rescanNotices);
+        showToast('Re-scanned document pages with local OCR (manually edited fields preserved).');
       } else {
-        showToast('Re-scan complete.');
+        const emptyMsg = 'Deep re-scan found no readable text on these pages. Try a higher-contrast scan.';
+        setExtractionNotices([...rescanNotices, emptyMsg]);
+        showToast(emptyMsg);
       }
     } catch {
-      showToast('Could not re-scan image right now.');
+      const errMsg = 'Deep OCR re-scan failed. Please retry or check image clarity.';
+      setExtractionNotices([errMsg]);
+      showToast(errMsg);
     } finally {
       setIsProcessing(false);
       setOcrProgressPercent(100);
@@ -2022,6 +1947,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setUploadedFileName(file.name);
     setUploadedFileSize(`${(file.size / 1024).toFixed(1)} KB`);
     setUploadedFileType(isPdf ? 'PDF' : ext.toUpperCase());
+    setExtractionNotices([]);
     setExtractedText('Reading high-resolution document text...');
     setScanStepIndex(0);
     setOcrProgressPercent(12);
@@ -2039,6 +1965,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
         const renderedPageUrls: string[] = [];
         const pageTextBlocks: string[] = [];
+        const pdfPages: PdfPageEvidence[] = [];
 
         for (let pageNum = 1; pageNum <= numPages; pageNum++) {
           const renderPct = Math.round(14 + (pageNum / numPages) * 18);
@@ -2046,6 +1973,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           onProgress?.(renderPct, `Rendering PDF page ${pageNum} of ${numPages} at 2.0x DPI...`);
 
           const page = await pdf.getPage(pageNum);
+          // Capture native 1.0x PDF point dimensions matching textContent.items transform coordinates
+          const baseViewport = page.getViewport({ scale: 1.0 });
           // Render at 2.0x High-DPI so small fonts, GSTINs, HSN codes & Hindi matras are razor-sharp
           const viewport = page.getViewport({ scale: 2.0 });
           const canvas = document.createElement('canvas');
@@ -2062,9 +1991,19 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           }
 
           const textContent = await page.getTextContent();
-          const coordinateText = extractCoordinateSortedTextFromPdfItems(textContent.items as any[]);
-          if (coordinateText.trim()) {
-            pageTextBlocks.push(numPages > 1 ? `=== Page ${pageNum} ===\n${coordinateText}` : coordinateText);
+          const pageEvidence = extractStructuredPdfPageEvidence({
+            pageNumber: pageNum,
+            pageWidth: baseViewport.width,
+            pageHeight: baseViewport.height,
+            items: textContent.items as any[],
+          });
+          if (pageEvidence.lines.length > 0) {
+            pdfPages.push(pageEvidence);
+          }
+          if (pageEvidence.formattedText.trim()) {
+            pageTextBlocks.push(
+              numPages > 1 ? `=== Page ${pageNum} ===\n${pageEvidence.formattedText}` : pageEvidence.formattedText
+            );
           }
           page.cleanup();
         }
@@ -2081,7 +2020,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           fileName: file.name,
           fileType: 'PDF',
           pageDataUrls: renderedPageUrls,
+          totalPdfPages: pdf.numPages,
           embeddedCoordinateText: fullEmbeddedText,
+          pdfPages,
           shouldAutoSave,
           onProgress,
         });
@@ -2202,14 +2143,25 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         }
       }
 
-      if (itemsToRun.length > 1 && completedCount > 0) {
-        showToast(`Batch complete: ${completedCount} of ${itemsToRun.length} invoices scanned & added to Master Sheet!`);
-      } else if (itemsToRun.length === 1 && completedCount === 1) {
-        showToast(
-          autoAppendToMaster
-            ? `Scanned "${itemsToRun[0].fileName}" & added 1 row to Master Sheet!`
-            : `Scanned "${itemsToRun[0].fileName}" — review details below.`
-        );
+      const failedCount = itemsToRun.length - completedCount;
+      if (itemsToRun.length > 1) {
+        if (failedCount > 0) {
+          showToast(
+            `Batch finished: ${completedCount} of ${itemsToRun.length} scanned; ${failedCount} failed — check queue error details or retry.`
+          );
+        } else if (completedCount > 0) {
+          showToast(`Batch complete: ${completedCount} of ${itemsToRun.length} invoices scanned & added to Master Sheet!`);
+        }
+      } else if (itemsToRun.length === 1) {
+        if (completedCount === 1) {
+          showToast(
+            autoAppendToMaster
+              ? `Scanned "${itemsToRun[0].fileName}" & added 1 row to Master Sheet!`
+              : `Scanned "${itemsToRun[0].fileName}" — review details below.`
+          );
+        } else {
+          showToast(`Extraction failed for "${itemsToRun[0].fileName}" — see notice below or retry.`);
+        }
       }
     } finally {
       setIsProcessing(false);
@@ -2487,6 +2439,15 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   // Update Line Item in Editor
   const handleUpdateItem = (id: string, field: keyof NoSQLBillItem, rawVal: string) => {
+    const itemIdx = billItems.findIndex((it) => it.id === id);
+    if (itemIdx >= 0) {
+      const prevItem = billItems[itemIdx];
+      markManualFieldChange(
+        `items[${itemIdx}]`,
+        `${prevItem.itemName} (Qty ${prevItem.quantity}, Rate ${prevItem.unitPrice})`,
+        `${field === 'itemName' ? rawVal : prevItem.itemName} (${String(field)}=${rawVal})`
+      );
+    }
     setBillItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
@@ -2648,6 +2609,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         },
       ],
       ...editorStateToBillExtendedFields(currentExtendedEditorState),
+      ...(Object.keys(fieldEvidence).length > 0 ? { fieldEvidence } : {}),
     };
 
     // Check savedBills collection for any existing bill with the same invoiceNumber and shopName
@@ -2726,6 +2688,14 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       extraHeaderFields: mergedExtraHeaders,
       items: mergedItems,
       ...mergeBillExtendedFieldsForDuplicate(existingBill, newBill),
+      ...(() => {
+        const mergedEv = mergeBillFieldEvidenceForDuplicate(
+          existingBill.fieldEvidence,
+          newBill.fieldEvidence,
+          existingBill.items.length
+        );
+        return mergedEv && Object.keys(mergedEv).length > 0 ? { fieldEvidence: mergedEv } : {};
+      })(),
     };
 
     setSavedBills((prev) => prev.map((b) => (b.id === existingBill.id ? mergedRecord : b)));
@@ -3159,6 +3129,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           discountAmount,
           grandTotal: calculatedGrandTotal,
           confidence: confidenceScore,
+          fieldEvidence,
         },
         savedBills
       ),
@@ -3173,6 +3144,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       discountAmount,
       calculatedGrandTotal,
       confidenceScore,
+      fieldEvidence,
       savedBills,
     ]
   );
@@ -3330,6 +3302,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setBillItems(target.items || []);
     setExtractedText(target.rawText || '');
     applyExtendedEditorState(billRecordToExtendedEditorState(target));
+    applyFieldEvidenceState(target.fieldEvidence ? { ...target.fieldEvidence } : {});
     setIsTallyModalOpen(false);
     setActiveTab('scanner');
     showToast(`Loaded "${target.invoiceNumber}" into Scanner Editor for correction.`);
@@ -4941,6 +4914,34 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               </div>
             )}
 
+            {/* Visible Extraction Fallback / Timeout / Page-Cap Notices */}
+            {!isProcessing && extractionNotices.length > 0 && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start justify-between gap-3"
+              >
+                <div className="space-y-1 text-xs">
+                  <div className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Extraction Notice — Manual Verification Recommended</span>
+                  </div>
+                  <ul className="space-y-1 text-[var(--text-main)] list-disc pl-4">
+                    {extractionNotices.map((notice, idx) => (
+                      <li key={idx}>{notice}</li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExtractionNotices([])}
+                  className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] px-2 py-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-card)] shrink-0 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             {/* Main 2-Column Workspace: Left = Visual Preview + Exact Text, Right = Bill Summary & Items */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* LEFT COLUMN (5 cols): Document Preview & 100% Exact Text Output */}
@@ -5124,60 +5125,95 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                        Shop / Party Name
-                      </label>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)]">
+                          Shop / Party Name
+                        </label>
+                        <FieldEvidenceBadge fieldLabel="Shop / Party Name" evidence={fieldEvidence.shopName} />
+                      </div>
                       <input
                         type="text"
                         value={shopName}
-                        onChange={(e) => setShopName(e.target.value)}
+                        onChange={(e) => {
+                          markManualFieldChange('shopName', shopName, e.target.value);
+                          setShopName(e.target.value);
+                        }}
                         placeholder="e.g. D-Mart / Reliance Smart"
                         className="w-full bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:border-indigo-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                        Bill / Invoice No
-                      </label>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)]">
+                          Bill / Invoice No
+                        </label>
+                        <FieldEvidenceBadge fieldLabel="Invoice Number" evidence={fieldEvidence.invoiceNumber} />
+                      </div>
                       <input
                         type="text"
                         value={invoiceNumber}
-                        onChange={(e) => setInvoiceNumber(e.target.value)}
+                        onChange={(e) => {
+                          markManualFieldChange('invoiceNumber', invoiceNumber, e.target.value);
+                          setInvoiceNumber(e.target.value);
+                        }}
                         placeholder="e.g. INV-2026-104"
                         className="w-full bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-xl px-3 py-2 text-xs font-mono font-semibold focus:outline-none focus:border-indigo-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                        Bill Date
-                      </label>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)]">
+                          Bill Date
+                        </label>
+                        <FieldEvidenceBadge fieldLabel="Bill Date" evidence={fieldEvidence.billDate} align="left" />
+                      </div>
                       <input
                         type="date"
                         value={billDate}
-                        onChange={(e) => setBillDate(e.target.value)}
+                        onChange={(e) => {
+                          markManualFieldChange('billDate', billDate, e.target.value);
+                          setBillDate(e.target.value);
+                        }}
                         className="w-full bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:border-indigo-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                        Seller GSTIN (15-Char)
-                      </label>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)]">
+                          Seller GSTIN (15-Char)
+                        </label>
+                        <FieldEvidenceBadge fieldLabel="Seller GSTIN" evidence={fieldEvidence.sellerGstin} />
+                      </div>
                       <input
                         type="text"
                         value={sellerGstin}
-                        onChange={(e) => setSellerGstin(e.target.value.toUpperCase())}
+                        onChange={(e) => {
+                          const nextVal = e.target.value.toUpperCase();
+                          markManualFieldChange('sellerGstin', sellerGstin, nextVal);
+                          setSellerGstin(nextVal);
+                        }}
                         placeholder="e.g. 24ABCDE1234F1Z5"
                         className="w-full bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-xl px-3 py-2 text-xs font-mono font-semibold focus:outline-none focus:border-indigo-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                        Buyer GSTIN / State
-                      </label>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="block text-[11px] font-bold uppercase text-[var(--text-muted)]">
+                          Buyer GSTIN / State
+                        </label>
+                        <FieldEvidenceBadge
+                          fieldLabel="Buyer GSTIN"
+                          evidence={fieldEvidence.buyerGstin || fieldEvidence.placeOfSupply}
+                        />
+                      </div>
                       <input
                         type="text"
                         value={buyerGstin || placeOfSupply}
-                        onChange={(e) => setBuyerGstin(e.target.value.toUpperCase())}
+                        onChange={(e) => {
+                          const nextVal = e.target.value.toUpperCase();
+                          markManualFieldChange('buyerGstin', buyerGstin || placeOfSupply, nextVal);
+                          setBuyerGstin(nextVal);
+                        }}
                         placeholder="Optional Buyer GSTIN"
                         className="w-full bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-xl px-3 py-2 text-xs font-mono font-semibold focus:outline-none focus:border-indigo-500"
                       />
@@ -5283,241 +5319,367 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                       {showExtendedFieldsEditor && (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-3 pt-2 border-t border-[var(--border-color)] text-xs">
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              E-Invoice IRN
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                E-Invoice IRN
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="E-Invoice IRN" evidence={fieldEvidence.irn} align="left" />
+                            </div>
                             <input
                               type="text"
                               value={irn}
-                              onChange={(e) => setIrn(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('irn', irn, e.target.value);
+                                setIrn(e.target.value);
+                              }}
                               placeholder="64-char IRN hash"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              E-Way Bill No
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                E-Way Bill No
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="E-Way Bill No" evidence={fieldEvidence.ewayBillNo} />
+                            </div>
                             <input
                               type="text"
                               value={ewayBillNo}
-                              onChange={(e) => setEwayBillNo(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('ewayBillNo', ewayBillNo, e.target.value);
+                                setEwayBillNo(e.target.value);
+                              }}
                               placeholder="12-digit EWB"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              E-Invoice QR Data
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                E-Invoice QR Data
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="E-Invoice QR" evidence={fieldEvidence.eInvoiceQr} />
+                            </div>
                             <input
                               type="text"
                               value={eInvoiceQr}
-                              onChange={(e) => setEInvoiceQr(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('eInvoiceQr', eInvoiceQr, e.target.value);
+                                setEInvoiceQr(e.target.value);
+                              }}
                               placeholder="Signed QR payload"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Supplier PAN
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Supplier PAN
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Supplier PAN" evidence={fieldEvidence.supplierPan} align="left" />
+                            </div>
                             <input
                               type="text"
                               value={supplierPan}
-                              onChange={(e) => setSupplierPan(e.target.value.toUpperCase())}
+                              onChange={(e) => {
+                                const nextVal = e.target.value.toUpperCase();
+                                markManualFieldChange('supplierPan', supplierPan, nextVal);
+                                setSupplierPan(nextVal);
+                              }}
                               placeholder="ABCDE1234F"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Supplier State
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Supplier State
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Supplier State" evidence={fieldEvidence.supplierState} />
+                            </div>
                             <input
                               type="text"
                               value={supplierState}
-                              onChange={(e) => setSupplierState(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('supplierState', supplierState, e.target.value);
+                                setSupplierState(e.target.value);
+                              }}
                               placeholder="e.g. Maharashtra"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Supplier Address
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Supplier Address
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Supplier Address" evidence={fieldEvidence.supplierAddress} />
+                            </div>
                             <input
                               type="text"
                               value={supplierAddress}
-                              onChange={(e) => setSupplierAddress(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('supplierAddress', supplierAddress, e.target.value);
+                                setSupplierAddress(e.target.value);
+                              }}
                               placeholder="Supplier registered address"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Buyer State
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Buyer State
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Buyer State" evidence={fieldEvidence.buyerState} align="left" />
+                            </div>
                             <input
                               type="text"
                               value={buyerState}
-                              onChange={(e) => setBuyerState(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('buyerState', buyerState, e.target.value);
+                                setBuyerState(e.target.value);
+                              }}
                               placeholder="e.g. Karnataka"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div className="sm:col-span-2">
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Buyer Address
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Buyer Address
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Buyer Address" evidence={fieldEvidence.buyerAddress} />
+                            </div>
                             <input
                               type="text"
                               value={buyerAddress}
-                              onChange={(e) => setBuyerAddress(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('buyerAddress', buyerAddress, e.target.value);
+                                setBuyerAddress(e.target.value);
+                              }}
                               placeholder="Buyer billing address"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              PO Number
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                PO Number
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="PO Number" evidence={fieldEvidence.poNumber} align="left" />
+                            </div>
                             <input
                               type="text"
                               value={poNumber}
-                              onChange={(e) => setPoNumber(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('poNumber', poNumber, e.target.value);
+                                setPoNumber(e.target.value);
+                              }}
                               placeholder="PO-2026-01"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Due Date
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Due Date
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Due Date" evidence={fieldEvidence.dueDate} />
+                            </div>
                             <input
                               type="date"
                               value={dueDate}
-                              onChange={(e) => setDueDate(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('dueDate', dueDate, e.target.value);
+                                setDueDate(e.target.value);
+                              }}
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Payment Terms
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Payment Terms
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Payment Terms" evidence={fieldEvidence.paymentTerms} />
+                            </div>
                             <input
                               type="text"
                               value={paymentTerms}
-                              onChange={(e) => setPaymentTerms(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('paymentTerms', paymentTerms, e.target.value);
+                                setPaymentTerms(e.target.value);
+                              }}
                               placeholder="Net 30 Days"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Currency
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Currency
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Currency" evidence={fieldEvidence.currency} align="left" />
+                            </div>
                             <input
                               type="text"
                               value={currency}
-                              onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+                              onChange={(e) => {
+                                const nextVal = e.target.value.toUpperCase();
+                                markManualFieldChange('currency', currency, nextVal);
+                                setCurrency(nextVal);
+                              }}
                               placeholder="INR"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Other Charges (₹)
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Other Charges (₹)
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Other Charges" evidence={fieldEvidence.otherCharges} />
+                            </div>
                             <input
                               type="number"
                               step="0.01"
                               value={otherCharges ?? ''}
-                              onChange={(e) => setOtherCharges(parseEditorNumberInput(e.target.value))}
+                              onChange={(e) => {
+                                const nextVal = parseEditorNumberInput(e.target.value);
+                                markManualFieldChange('otherCharges', otherCharges, nextVal);
+                                setOtherCharges(nextVal);
+                              }}
                               placeholder="0.00"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Round-Off (₹)
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Round-Off (₹)
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Round-Off" evidence={fieldEvidence.roundOff} />
+                            </div>
                             <input
                               type="number"
                               step="0.01"
                               value={roundOff ?? ''}
-                              onChange={(e) => setRoundOff(parseEditorNumberInput(e.target.value))}
+                              onChange={(e) => {
+                                const nextVal = parseEditorNumberInput(e.target.value);
+                                markManualFieldChange('roundOff', roundOff, nextVal);
+                                setRoundOff(nextVal);
+                              }}
                               placeholder="0.00"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Bank Name
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Bank Name
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Bank Name" evidence={fieldEvidence.bankName} align="left" />
+                            </div>
                             <input
                               type="text"
                               value={bankName}
-                              onChange={(e) => setBankName(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('bankName', bankName, e.target.value);
+                                setBankName(e.target.value);
+                              }}
                               placeholder="HDFC / ICICI / SBI"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Bank A/C No
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Bank A/C No
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Bank A/C No" evidence={fieldEvidence.bankAccountNo} />
+                            </div>
                             <input
                               type="text"
                               value={bankAccountNo}
-                              onChange={(e) => setBankAccountNo(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('bankAccountNo', bankAccountNo, e.target.value);
+                                setBankAccountNo(e.target.value);
+                              }}
                               placeholder="Account Number"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Bank IFSC
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Bank IFSC
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Bank IFSC" evidence={fieldEvidence.bankIfsc} />
+                            </div>
                             <input
                               type="text"
                               value={bankIfsc}
-                              onChange={(e) => setBankIfsc(e.target.value.toUpperCase())}
+                              onChange={(e) => {
+                                const nextVal = e.target.value.toUpperCase();
+                                markManualFieldChange('bankIfsc', bankIfsc, nextVal);
+                                setBankIfsc(nextVal);
+                              }}
                               placeholder="HDFC0001234"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Bill of Entry (BOE) No
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Bill of Entry (BOE) No
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="BOE Number" evidence={fieldEvidence.boeNumber} align="left" />
+                            </div>
                             <input
                               type="text"
                               value={boeNumber}
-                              onChange={(e) => setBoeNumber(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('boeNumber', boeNumber, e.target.value);
+                                setBoeNumber(e.target.value);
+                              }}
                               placeholder="For Import BOE"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              BOE Date
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                BOE Date
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="BOE Date" evidence={fieldEvidence.boeDate} />
+                            </div>
                             <input
                               type="date"
                               value={boeDate}
-                              onChange={(e) => setBoeDate(e.target.value)}
+                              onChange={(e) => {
+                                markManualFieldChange('boeDate', boeDate, e.target.value);
+                                setBoeDate(e.target.value);
+                              }}
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)] mb-1">
-                              Port Code
-                            </label>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                                Port Code
+                              </label>
+                              <FieldEvidenceBadge fieldLabel="Port Code" evidence={fieldEvidence.portCode} />
+                            </div>
                             <input
                               type="text"
                               value={portCode}
-                              onChange={(e) => setPortCode(e.target.value.toUpperCase())}
+                              onChange={(e) => {
+                                const nextVal = e.target.value.toUpperCase();
+                                markManualFieldChange('portCode', portCode, nextVal);
+                                setPortCode(nextVal);
+                              }}
                               placeholder="e.g. INNSA1"
                               className="w-full bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
                             />
@@ -5527,7 +5689,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                               id="extended-is-bill-of-entry"
                               type="checkbox"
                               checked={Boolean(isBillOfEntry)}
-                              onChange={(e) => setIsBillOfEntry(e.target.checked)}
+                              onChange={(e) => {
+                                markManualFieldChange('isBillOfEntry', Boolean(isBillOfEntry), e.target.checked);
+                                setIsBillOfEntry(e.target.checked);
+                              }}
                               className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer"
                             />
                             <label
@@ -5536,6 +5701,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                             >
                               Import Bill of Entry (Customs BOE)
                             </label>
+                            <FieldEvidenceBadge
+                              fieldLabel="Bill of Entry Flag"
+                              evidence={fieldEvidence.isBillOfEntry}
+                              align="left"
+                            />
                           </div>
                         </div>
                       )}
@@ -5598,7 +5768,14 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                                   className="excel-row-slide-in hover:bg-[var(--bg-subtle)]/60"
                                 >
                                   <td className="p-1.5 px-2.5 font-mono text-[11px] text-[var(--text-muted)]">
-                                    P{idx + 1}
+                                    <div className="flex flex-col items-start gap-0.5">
+                                      <span>P{idx + 1}</span>
+                                      <FieldEvidenceBadge
+                                        fieldLabel={`Line Item P${idx + 1}`}
+                                        evidence={fieldEvidence[`items[${idx}]`]}
+                                        align="left"
+                                      />
+                                    </div>
                                   </td>
                                   <td className="p-1.5">
                                     <input
@@ -5670,21 +5847,34 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   <div className="bg-[var(--bg-subtle)] rounded-xl p-3.5 sm:p-4 border border-[var(--border-color)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="grid grid-cols-1 xs:grid-cols-3 sm:grid-cols-3 gap-3 sm:gap-4 text-xs">
                       <div className="flex xs:block items-center justify-between">
-                        <span className="block text-[var(--text-muted)]">Net / Subtotal</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="block text-[var(--text-muted)]">Net / Subtotal</span>
+                          <FieldEvidenceBadge fieldLabel="Subtotal" evidence={fieldEvidence.subtotal} align="left" />
+                        </div>
                         <span className="font-mono font-bold text-sm">₹{calculatedSubtotal.toFixed(2)}</span>
                       </div>
                       <div className="flex xs:block items-center justify-between">
-                        <span className="block text-[var(--text-muted)]">Tax / GST</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="block text-[var(--text-muted)]">Tax / GST</span>
+                          <FieldEvidenceBadge fieldLabel="Tax / GST" evidence={fieldEvidence.taxAmount} align="left" />
+                        </div>
                         <input
                           type="number"
                           step="0.01"
                           value={taxAmount}
-                          onChange={(e) => setTaxAmount(parseFloat(e.target.value) || 0)}
+                          onChange={(e) => {
+                            const nextVal = parseFloat(e.target.value) || 0;
+                            markManualFieldChange('taxAmount', taxAmount, nextVal);
+                            setTaxAmount(nextVal);
+                          }}
                           className="w-28 xs:w-24 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg px-2 py-1 xs:py-0.5 font-mono font-bold text-xs"
                         />
                       </div>
                       <div className="flex xs:block items-center justify-between">
-                        <span className="block text-[var(--text-muted)]">Total Bill Cost</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="block text-[var(--text-muted)]">Total Bill Cost</span>
+                          <FieldEvidenceBadge fieldLabel="Grand Total" evidence={fieldEvidence.grandTotal} />
+                        </div>
                         <span className="font-mono font-black text-base text-indigo-500">
                           ₹{calculatedGrandTotal.toFixed(2)}
                         </span>
