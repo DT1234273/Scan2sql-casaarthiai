@@ -1572,7 +1572,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     }
     const controller = new AbortController();
     activeAbortControllerRef.current = controller;
-    const timeoutId = setTimeout(() => controller.abort(), 13000);
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     const imagePayloads = pageDataUrls.slice(0, 2).map((dataUrl) => ({
       mimeType: dataUrl.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png',
@@ -2564,6 +2564,16 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       (rawTax === 0 || Math.abs(decSub(gstPartsWithoutCess, rawTax)) <= 0.02)
         ? lineCessTotal
         : 0;
+    const rawDisc = Number(discountAmount || 0);
+    const lineDiscSum = decSum(billItems.map((item) => Number(item.discount) || 0));
+    // Only subtract header discountAmount at grandTotal if it is an after-tax/invoice-level discount not already deducted in line taxableValue
+    const discToSubtract =
+      rawDisc !== 0 &&
+      (detectedDiscountBasis === 'after_tax' ||
+        (detectedDiscountBasis === 'invoice_level' && Math.abs(decSub(lineDiscSum, rawDisc)) > 0.02) ||
+        billItems.length === 0)
+        ? rawDisc
+        : 0;
     return decSub(
       decSum([
         calculatedSubtotal,
@@ -2572,7 +2582,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         typeof otherCharges === 'number' && Number.isFinite(otherCharges) ? otherCharges : 0,
         typeof roundOff === 'number' && Number.isFinite(roundOff) ? roundOff : 0,
       ]),
-      Number(discountAmount || 0)
+      discToSubtract
     );
   }, [
     calculatedSubtotal,
@@ -2584,6 +2594,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     otherCharges,
     roundOff,
     discountAmount,
+    billItems,
+    detectedDiscountBasis,
   ]);
 
   const effectiveSaveSubtotal = extractedSubtotal !== null ? extractedSubtotal : calculatedSubtotal;

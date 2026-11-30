@@ -11,6 +11,7 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   getDoc,
   setDoc,
@@ -90,10 +91,20 @@ export const ACTIVE_FIREBASE_AUTH_DOMAIN = resolvedFirebaseConfig.authDomain;
 
 const app = initializeApp(resolvedFirebaseConfig);
 export const auth = getAuth(app);
-export const db =
-  resolvedDatabaseId && resolvedDatabaseId !== '(default)'
-    ? getFirestore(app, resolvedDatabaseId)
-    : getFirestore(app);
+
+function createFirestoreInstance() {
+  const targetDbId =
+    resolvedDatabaseId && resolvedDatabaseId !== '(default)' ? resolvedDatabaseId : undefined;
+  try {
+    return targetDbId
+      ? initializeFirestore(app, { experimentalForceLongPolling: true }, targetDbId)
+      : initializeFirestore(app, { experimentalForceLongPolling: true });
+  } catch {
+    return targetDbId ? getFirestore(app, targetDbId) : getFirestore(app);
+  }
+}
+
+export const db = createFirestoreInstance();
 
 // Keep verified Google sessions signed in across reloads on both desktop & mobile browsers
 setPersistence(auth, browserLocalPersistence).catch(() => {});

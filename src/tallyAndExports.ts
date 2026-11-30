@@ -103,6 +103,16 @@ export function validateBillsForTallyExport(
           : rawTax
         : decSum([cgst, sgst, igst, cess]);
     const disc = Number(bill.discountAmount) || 0;
+    const lineTaxableSum = decSum((bill.items || []).map((i) => i.taxableValue ?? 0));
+    const lineDiscountSum = decSum((bill.items || []).map((i) => i.discount ?? 0));
+    // If subtotal already equals sum(line.taxableValue) and lines already deducted the discount before tax, do not subtract disc a second time
+    const subAlreadyNetOfLineDisc =
+      (bill.items || []).length > 0 &&
+      disc !== 0 &&
+      decDiff(sub, lineTaxableSum, 2) <= 0.02 &&
+      decDiff(disc, lineDiscountSum, 2) <= 0.02 &&
+      !(bill.items || []).some((i) => i.discountBasis === 'after_tax');
+    const effectiveHeaderDisc = subAlreadyNetOfLineDisc ? 0 : disc;
     const rawOtherCharges =
       bill.otherCharges !== undefined ? bill.otherCharges : bill.extraHeaderFields?.otherCharges;
     const otherCharges = Number(rawOtherCharges || 0) || 0;
@@ -110,7 +120,7 @@ export function validateBillsForTallyExport(
     const grand = Number(bill.grandTotal) || 0;
     const isCreditNote = /credit\s*note/i.test(bill.voucherType || '') || grand < 0;
 
-    const expectedGrand = decSub(decSum([sub, totalTax, otherCharges, roundOff]), disc, 2);
+    const expectedGrand = decSub(decSum([sub, totalTax, otherCharges, roundOff]), effectiveHeaderDisc, 2);
     const diff = decDiff(grand, expectedGrand, 2);
     if (!isCreditNote && grand <= 0) {
       reasons.push('Grand Total is zero or negative');
@@ -295,8 +305,17 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
     const partyIsDebit = isCreditNote;
     const taxIsDebit = !isCreditNote;
     const absGrand = roundDecimal(Math.abs(grandTotal), 2);
+    const lineTaxableSum = decSum((bill.items || []).map((i) => i.taxableValue ?? 0));
+    const lineDiscountSum = decSum((bill.items || []).map((i) => i.discount ?? 0));
+    const subAlreadyNetOfLineDisc =
+      (bill.items || []).length > 0 &&
+      discount !== 0 &&
+      decDiff(subtotal, lineTaxableSum, 2) <= 0.02 &&
+      decDiff(discount, lineDiscountSum, 2) <= 0.02 &&
+      !(bill.items || []).some((i) => i.discountBasis === 'after_tax');
+    const effectiveHeaderDiscount = subAlreadyNetOfLineDisc ? 0 : discount;
     const absNetTaxable = roundDecimal(
-      Math.max(0, decSub(Math.abs(subtotal), Math.abs(discount), 2)),
+      Math.max(0, decSub(Math.abs(subtotal), Math.abs(effectiveHeaderDiscount), 2)),
       2
     );
     const absCgst = roundDecimal(Math.abs(cgst), 2);

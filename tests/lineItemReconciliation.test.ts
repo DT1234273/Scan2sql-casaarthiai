@@ -2074,3 +2074,124 @@ test('27. Firestore 27-key rules contract, workspace isolation, and real-time hy
   assert.equal(betaWorkspaceBills[0].id, 'WS-B-INV-1');
 });
 
+// ============================================================================
+// SCENARIO 28: Live Gemini API production payloads (mixed rates + Cess + missing cell + pre-tax line discount, and Credit Note total conflict)
+// ============================================================================
+test('28. Live Gemini API production payload with line-level before-tax discount and header discountAmount summary does not double-deduct discount in Tally validation or XML', () => {
+  const liveGeminiBill = makeBillRecord({
+    id: 'LIVE-GEMINI-FIX1',
+    shopName: 'Apex Synthetic Engineering Pvt Ltd',
+    sellerGstin: SYNTH_SELLER_MH,
+    buyerName: 'Metro Synthetic Traders LLP',
+    buyerGstin: SYNTH_BUYER_MH,
+    invoiceNumber: 'SYN-QA-2026-101',
+    billDate: '2026-11-30',
+    voucherType: 'Tax Invoice',
+    subtotal: 8900, // already net of Row 2's ₹100 before-tax discount
+    cgstAmount: 959,
+    sgstAmount: 959,
+    igstAmount: 0,
+    taxAmount: 2518, // 959 + 959 + 600 Cess
+    discountAmount: 100, // Gemini header summary of Row 2's ₹100 line discount
+    otherCharges: 82,
+    roundOff: 0,
+    grandTotal: 11500,
+    items: [
+      {
+        id: 'lg-1',
+        itemName: 'Cotton Packing Sheet Roll',
+        hsnSac: '6305',
+        quantity: 10,
+        unit: 'NOS',
+        unitPrice: 100,
+        grossAmount: 1000,
+        discount: 0,
+        taxableValue: 1000,
+        gstRate: 5,
+        cgstAmount: 25,
+        sgstAmount: 25,
+        igstAmount: 0,
+        cessAmount: 0,
+        lineTotal: 1050,
+        taxMode: 'exclusive',
+        discountBasis: 'before_tax',
+        extraColumns: {},
+      },
+      {
+        id: 'lg-2',
+        itemName: 'Precision Digital Caliper',
+        hsnSac: '9017',
+        quantity: 2,
+        unit: 'SET',
+        unitPrice: 500,
+        grossAmount: 1000,
+        discount: 100,
+        taxableValue: 900,
+        gstRate: 12,
+        cgstAmount: 54,
+        sgstAmount: 54,
+        igstAmount: 0,
+        cessAmount: 0,
+        lineTotal: 1008,
+        taxMode: 'exclusive',
+        discountBasis: 'before_tax',
+        extraColumns: {},
+      },
+      {
+        id: 'lg-3',
+        itemName: 'Calibration Consultancy Service',
+        hsnSac: '9983',
+        quantity: 1,
+        unit: '',
+        unitPrice: 0,
+        discount: 0,
+        taxableValue: 2000,
+        gstRate: 18,
+        cgstAmount: 180,
+        sgstAmount: 180,
+        igstAmount: 0,
+        cessAmount: 0,
+        lineTotal: 2360,
+        taxMode: 'exclusive',
+        discountBasis: 'before_tax',
+        missingSourceFields: ['unitPrice'],
+        extraColumns: {},
+      },
+      {
+        id: 'lg-4',
+        itemName: 'Aerated Beverage Crate',
+        hsnSac: '2202',
+        quantity: 5,
+        unit: 'BOX',
+        unitPrice: 1000,
+        grossAmount: 5000,
+        discount: 0,
+        taxableValue: 5000,
+        gstRate: 28,
+        cgstAmount: 700,
+        sgstAmount: 700,
+        igstAmount: 0,
+        cessAmount: 600,
+        lineTotal: 7000,
+        taxMode: 'exclusive',
+        discountBasis: 'before_tax',
+        extraColumns: {},
+      },
+    ],
+  });
+
+  const tallyCheck = validateBillsForTallyExport([liveGeminiBill], DEFAULT_TALLY_SETTINGS);
+  assert.equal(tallyCheck.blockedIssues.length, 0, `Live Gemini bill should not be blocked by double-subtracted line discount: ${JSON.stringify(tallyCheck.blockedIssues)}`);
+
+  const xml = generateTallyPrimeXml([liveGeminiBill], DEFAULT_TALLY_SETTINGS);
+  assert.ok(xml.includes('<AMOUNT>-8900.00</AMOUNT>'), 'Purchase ledger should debit net taxable subtotal 8900.00 without subtracting line discount twice');
+  const voucherBlock = xml.match(/<VOUCHER[\s\S]*?<\/VOUCHER>/)?.[0] || '';
+  const amounts = Array.from(
+    voucherBlock
+      .replace(/<BILLALLOCATIONS\.LIST>[\s\S]*?<\/BILLALLOCATIONS\.LIST>/g, '')
+      .matchAll(/<AMOUNT>([+-]?\d+(?:\.\d+)?)<\/AMOUNT>/g)
+  ).map((m) => Number(m[1]));
+  assert.equal(decSum(amounts, 2), 0, 'Tally voucher debits and credits must sum to 0.00');
+});
+
+
