@@ -9,6 +9,7 @@ import {
   decodeFieldEvidenceFromWire,
   encodeFieldEvidenceForWire,
 } from './fieldEvidence';
+import { serializeItemsForFirestoreJson } from './lineItemReconciliation';
 
 export const EXTENDED_STRING_FIELD_KEYS = [
   'irn',
@@ -432,6 +433,7 @@ const INTERNAL_EXTRA_META_KEYS = new Set([
   '__needsReview',
   '__ext',
   '__ev',
+  '__signedTotals',
 ]);
 
 export function normalizeApprovalStatusForFirestore(
@@ -477,7 +479,10 @@ function clampStringForCodec(val: unknown, maxLen: number, minLen = 0, fallback 
 function clampCurrencyForCodec(val: unknown): number {
   const num = Number(val);
   if (!Number.isFinite(num)) return 0;
-  return Math.max(-1000000000, Math.min(1000000000, Number(num.toFixed(2))));
+  // firestore.rules `isValidCurrency` requires 0 <= val <= 10000000000.
+  // Negative credit-note totals are stored via __signedTotals in extraHeaderFieldsJson
+  // and restored verbatim by parseFirestoreBillDocument without modifying firestore.rules.
+  return Math.max(0, Math.min(10000000000, Number(Math.abs(num).toFixed(2))));
 }
 
 function clampConfidenceForCodec(val: unknown): number {
@@ -520,6 +525,24 @@ export function serializeExtraHeaderFieldsJson(
   const uiStatus = bill.approvalStatus || restoreUiApprovalStatus(undefined, normalizedFirestoreStatus);
   const auditArray = Array.isArray(bill.auditTrail) ? bill.auditTrail : [];
 
+  // Capture signed totals ONLY when any currency total is negative (e.g. Credit Note)
+  const signedTotals: Record<string, number> = {};
+  const signedKeys = [
+    'subtotal',
+    'cgstAmount',
+    'sgstAmount',
+    'igstAmount',
+    'taxAmount',
+    'discountAmount',
+    'grandTotal',
+  ] as const;
+  for (const k of signedKeys) {
+    const val = Number((bill as any)[k]);
+    if (Number.isFinite(val) && val < 0) {
+      signedTotals[k] = Number(val.toFixed(2));
+    }
+  }
+
   const buildCandidate = (
     userExtras: Record<string, string>,
     ext: Partial<ExtendedInvoiceFields>,
@@ -539,6 +562,9 @@ export function serializeExtraHeaderFieldsJson(
     }
     if (Object.keys(ext).length > 0) {
       obj.__ext = ext;
+    }
+    if (Object.keys(signedTotals).length > 0) {
+      obj.__signedTotals = signedTotals;
     }
     if (encodedEvidence && Object.keys(encodedEvidence).length > 0) {
       obj.__ev = encodedEvidence;
@@ -660,15 +686,7 @@ export function buildFirestoreBillRecordPayload(
   const clampedClientId = clampStringForCodec(clientId, 120, 1, DEFAULT_CLIENT_ID);
   const extraHeaderFieldsJson = serializeExtraHeaderFieldsJson(clampedClientId, bill);
 
-  let itemsJson = '[]';
-  try {
-    const str = JSON.stringify(Array.isArray(bill.items) ? bill.items.slice(0, 100) : []);
-    if (str.length >= 2 && str.length <= 100000) {
-      itemsJson = str;
-    }
-  } catch {
-    itemsJson = '[]';
-  }
+  const itemsJson = serializeItemsForFirestoreJson(bill.items);
 
   const approvalStatus = normalizeApprovalStatusForFirestore(
     bill.approvalStatus || bill.extraHeaderFields?.approvalStatus
@@ -804,6 +822,12 @@ export function parseFirestoreBillDocument(
       : undefined;
 
   const hydratedFieldEvidence = decodeFieldEvidenceFromWire(rawExtraObj.__ev ?? d.fieldEvidence);
+  const embeddedSigned =
+    rawExtraObj.__signedTotals &&
+    typeof rawExtraObj.__signedTotals === 'object' &&
+    !Array.isArray(rawExtraObj.__signedTotals)
+      ? (rawExtraObj.__signedTotals as Record<string, unknown>)
+      : {};
 
   return {
     id: String(d.id || docId),
@@ -818,13 +842,13 @@ export function parseFirestoreBillDocument(
     placeOfSupply: String(d.placeOfSupply || ''),
     voucherType: String(d.voucherType || 'Tax Invoice'),
     paymentMode: String(d.paymentMode || 'Cash / UPI'),
-    subtotal: parseSafeFiniteNumber(d.subtotal) ?? 0,
-    cgstAmount: parseSafeFiniteNumber(d.cgstAmount) ?? 0,
-    sgstAmount: parseSafeFiniteNumber(d.sgstAmount) ?? 0,
-    igstAmount: parseSafeFiniteNumber(d.igstAmount) ?? 0,
-    taxAmount: parseSafeFiniteNumber(d.taxAmount) ?? 0,
-    discountAmount: parseSafeFiniteNumber(d.discountAmount) ?? 0,
-    grandTotal: parseSafeFiniteNumber(d.grandTotal) ?? 0,
+    subtotal: parseSafeFiniteNumber(embeddedSigned.subtotal) ?? parseSafeFiniteNumber(d.subtotal) ?? 0,
+    cgstAmount: parseSafeFiniteNumber(embeddedSigned.cgstAmount) ?? parseSafeFiniteNumber(d.cgstAmount) ?? 0,
+    sgstAmount: parseSafeFiniteNumber(embeddedSigned.sgstAmount) ?? parseSafeFiniteNumber(d.sgstAmount) ?? 0,
+    igstAmount: parseSafeFiniteNumber(embeddedSigned.igstAmount) ?? parseSafeFiniteNumber(d.igstAmount) ?? 0,
+    taxAmount: parseSafeFiniteNumber(embeddedSigned.taxAmount) ?? parseSafeFiniteNumber(d.taxAmount) ?? 0,
+    discountAmount: parseSafeFiniteNumber(embeddedSigned.discountAmount) ?? parseSafeFiniteNumber(d.discountAmount) ?? 0,
+    grandTotal: parseSafeFiniteNumber(embeddedSigned.grandTotal) ?? parseSafeFiniteNumber(d.grandTotal) ?? 0,
     confidence: parseSafeFiniteNumber(d.confidence) ?? 100,
     rawText: String(d.rawText || ''),
     createdAt: String(d.createdAt || ''),

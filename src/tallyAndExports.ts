@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import type { NoSQLBillRecord } from './App';
 import { validateIndianGstin } from './caValidation';
 import type { TallySettings } from './caWorkspaceTypes';
+import { decDiff, decSub, decSum, roundDecimal } from './lineItemReconciliation';
 
 export interface TallyBillValidationIssue {
   billId: string;
@@ -92,17 +93,22 @@ export function validateBillsForTallyExport(
     const cgst = Number(bill.cgstAmount) || 0;
     const sgst = Number(bill.sgstAmount) || 0;
     const igst = Number(bill.igstAmount) || 0;
-    const totalTax = Number(bill.taxAmount) || Number((cgst + sgst + igst).toFixed(2));
+    const cess = decSum((bill.items || []).map((i) => i.cessAmount ?? 0));
+    const totalTax = Number(bill.taxAmount) || decSum([cgst, sgst, igst, cess]);
     const disc = Number(bill.discountAmount) || 0;
     const rawOtherCharges =
       bill.otherCharges !== undefined ? bill.otherCharges : bill.extraHeaderFields?.otherCharges;
     const otherCharges = Number(rawOtherCharges || 0) || 0;
+    const roundOff = typeof bill.roundOff === 'number' && Number.isFinite(bill.roundOff) ? bill.roundOff : 0;
     const grand = Number(bill.grandTotal) || 0;
+    const isCreditNote = /credit\s*note/i.test(bill.voucherType || '') || grand < 0;
 
-    const expectedGrand = Number((sub + totalTax + otherCharges - disc).toFixed(2));
-    const diff = Number(Math.abs(grand - expectedGrand).toFixed(2));
-    if (grand <= 0) {
+    const expectedGrand = decSub(decSum([sub, totalTax, otherCharges, roundOff]), disc, 2);
+    const diff = decDiff(grand, expectedGrand, 2);
+    if (!isCreditNote && grand <= 0) {
       reasons.push('Grand Total is zero or negative');
+    } else if (isCreditNote && grand === 0) {
+      reasons.push('Credit Note Grand Total is zero');
     } else if (diff > 2.0) {
       reasons.push(
         `Tax Math Mismatch: Taxable (₹${sub.toFixed(2)}) + Tax (₹${totalTax.toFixed(2)}) = ₹${expectedGrand.toFixed(2)}, but Grand Total is ₹${grand.toFixed(2)} (Diff: ₹${diff.toFixed(2)})`
@@ -236,30 +242,31 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
     const partyGstin = gstCheck.normalized || (bill.sellerGstin || '').trim();
     const stateName = gstCheck.stateName || bill.supplierState || bill.placeOfSupply || '';
 
-    const subtotal = Number((Number(bill.subtotal) || 0).toFixed(2));
-    let cgst = Number((Number(bill.cgstAmount) || 0).toFixed(2));
-    let sgst = Number((Number(bill.sgstAmount) || 0).toFixed(2));
-    let igst = Number((Number(bill.igstAmount) || 0).toFixed(2));
-    const rawTax = Number((Number(bill.taxAmount) || 0).toFixed(2));
+    const subtotal = roundDecimal(Number(bill.subtotal) || 0, 2);
+    let cgst = roundDecimal(Number(bill.cgstAmount) || 0, 2);
+    let sgst = roundDecimal(Number(bill.sgstAmount) || 0, 2);
+    let igst = roundDecimal(Number(bill.igstAmount) || 0, 2);
+    const cess = decSum((bill.items || []).map((i) => i.cessAmount ?? 0));
+    const rawTax = roundDecimal(Number(bill.taxAmount) || 0, 2);
 
     // If only total tax was populated without split, split into CGST + SGST equally
     if (cgst === 0 && sgst === 0 && igst === 0 && rawTax > 0) {
-      cgst = Number((rawTax / 2).toFixed(2));
-      sgst = Number((rawTax - cgst).toFixed(2));
+      cgst = roundDecimal(rawTax / 2, 2);
+      sgst = decSub(rawTax, cgst, 2);
     }
 
     const rawOtherCharges =
       bill.otherCharges !== undefined ? bill.otherCharges : bill.extraHeaderFields?.otherCharges;
-    const otherCharges = Number((Number(rawOtherCharges || 0) || 0).toFixed(2));
-    const discount = Number((Number(bill.discountAmount) || 0).toFixed(2));
-    const grandTotal = Number((Number(bill.grandTotal) || 0).toFixed(2));
+    const otherCharges = roundDecimal(Number(rawOtherCharges || 0) || 0, 2);
+    const discount = roundDecimal(Number(bill.discountAmount) || 0, 2);
+    const grandTotal = roundDecimal(Number(bill.grandTotal) || 0, 2);
 
-    const netTaxableDebit = Number(Math.max(0, subtotal - discount).toFixed(2));
-    const sumDebitsBeforeRound = Number((netTaxableDebit + cgst + sgst + igst + otherCharges).toFixed(2));
+    const netTaxableDebit = roundDecimal(Math.max(0, decSub(subtotal, discount, 2)), 2);
+    const sumDebitsBeforeRound = decSum([netTaxableDebit, cgst, sgst, igst, cess, otherCharges], 2);
     // Round-off = grandTotal - sumDebitsBeforeRound
     // If positive, we need an extra DEBIT of roundOff so total Debits == Party Credit (grandTotal)
     // If negative, we need a CREDIT of |roundOff|
-    const computedRoundOff = Number((grandTotal - sumDebitsBeforeRound).toFixed(2));
+    const computedRoundOff = decSub(grandTotal, sumDebitsBeforeRound, 2);
 
     const itemSummary =
       bill.items && bill.items.length > 0
@@ -336,6 +343,17 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
         '              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>',
         '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
         `              <AMOUNT>-${igst.toFixed(2)}</AMOUNT>`,
+        '            </ALLLEDGERENTRIES.LIST>'
+      );
+    }
+
+    if (cess > 0) {
+      xmlLines.push(
+        '            <ALLLEDGERENTRIES.LIST>',
+        '              <LEDGERNAME>Input GST Cess</LEDGERNAME>',
+        '              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>',
+        '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
+        `              <AMOUNT>-${cess.toFixed(2)}</AMOUNT>`,
         '            </ALLLEDGERENTRIES.LIST>'
       );
     }

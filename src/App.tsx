@@ -129,6 +129,7 @@ import {
   LedgerSutraFooter,
 } from './components/LedgerSutraMarketing';
 import { FieldEvidenceBadge } from './components/FieldEvidenceBadge';
+import { LineItemAuditBadge, InvoiceReconciliationBar } from './components/LineItemAuditPopover';
 import {
   type FieldEvidenceMap,
   type PdfPageEvidence,
@@ -141,6 +142,21 @@ import {
   mergeFieldEvidenceForEditor,
   mergeBillFieldEvidenceForDuplicate,
 } from './fieldEvidence';
+import {
+  type LineItemTaxMode,
+  type LineItemDiscountBasis,
+  type UomConversionSpec,
+  decAdd,
+  decSub,
+  decMul,
+  decPct,
+  decSum,
+  roundDecimal,
+  reconstructLineItemsFromDocument,
+  reconcileInvoiceLineItems,
+  mergeLineItemProvenanceIntoEvidence,
+  mergeReconstructedItemsWithManualEdits,
+} from './lineItemReconciliation';
 
 // Configure PDF.js worker for browser rendering & coordinate text extraction
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -158,13 +174,25 @@ export interface NoSQLBillItem {
   quantity: number;
   unit: string;
   unitPrice: number;
+  grossAmount?: number;
   discount: number;
+  discountPercent?: number;
   taxableValue: number;
   gstRate: number;
   cgstAmount: number;
   sgstAmount: number;
   igstAmount: number;
+  cessAmount?: number;
+  cessRate?: number;
   lineTotal: number;
+  /** Optional Day 4 line-level tax/discount/UOM metadata */
+  taxMode?: LineItemTaxMode;
+  discountBasis?: LineItemDiscountBasis;
+  uomConversion?: UomConversionSpec;
+  /** Internal edit/review tracking (stripped cleanly on accounting exports) */
+  manualEditedFields?: string[];
+  approvedByReviewer?: boolean;
+  missingSourceFields?: string[];
   /** Dynamic columns that appear in specific bills (e.g. Batch No, Expiry, MRP) */
   extraColumns: Record<string, string>;
 }
@@ -299,12 +327,15 @@ const STANDARD_COLUMNS: ColumnDefinition[] = [
   { key: 'quantity', label: 'Total Qty', category: 'ITEM', isNumeric: true },
   { key: 'unit', label: 'Unit (UOM)', category: 'ITEM' },
   { key: 'unitPrice', label: 'Rate', category: 'ITEM', isNumeric: true },
+  { key: 'grossAmount', label: 'Gross Amt', category: 'ITEM', isNumeric: true },
   { key: 'discount', label: 'Discount', category: 'ITEM', isNumeric: true },
+  { key: 'discountPercent', label: 'Discount %', category: 'ITEM', isNumeric: true },
   { key: 'taxableValue', label: 'Taxable Value', category: 'ITEM', isNumeric: true },
   { key: 'gstRate', label: 'GST %', category: 'ITEM', isNumeric: true },
   { key: 'cgstAmount', label: 'CGST Amt', category: 'ITEM', isNumeric: true },
   { key: 'sgstAmount', label: 'SGST Amt', category: 'ITEM', isNumeric: true },
   { key: 'igstAmount', label: 'IGST Amt', category: 'ITEM', isNumeric: true },
+  { key: 'cessAmount', label: 'Cess Amt', category: 'ITEM', isNumeric: true },
   { key: 'otherCharges', label: 'Other Charges', category: 'HEADER', isNumeric: true },
   { key: 'roundOff', label: 'Round-Off', category: 'HEADER', isNumeric: true },
   { key: 'taxAmount', label: 'Total Tax / GST', category: 'HEADER', isNumeric: true },
@@ -655,6 +686,12 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   // Current Bill Line Items
   const [billItems, setBillItems] = useState<NoSQLBillItem[]>([]);
+  const billItemsRef = useRef<NoSQLBillItem[]>(billItems);
+  billItemsRef.current = billItems;
+  const [extractedSubtotal, setExtractedSubtotal] = useState<number | null>(null);
+  const [extractedGrandTotal, setExtractedGrandTotal] = useState<number | null>(null);
+  const [detectedTaxMode, setDetectedTaxMode] = useState<LineItemTaxMode>('exclusive');
+  const [detectedDiscountBasis, setDetectedDiscountBasis] = useState<LineItemDiscountBasis>('before_tax');
   const [cgstAmount, setCgstAmount] = useState<number>(0);
   const [sgstAmount, setSgstAmount] = useState<number>(0);
   const [igstAmount, setIgstAmount] = useState<number>(0);
@@ -1121,6 +1158,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setPaymentMode('Cash / UPI');
     setExtraHeaderFields({});
     setBillItems([]);
+    setExtractedSubtotal(null);
+    setExtractedGrandTotal(null);
+    setDetectedTaxMode('exclusive');
+    setDetectedDiscountBasis('before_tax');
     setCgstAmount(0);
     setSgstAmount(0);
     setIgstAmount(0);
@@ -1299,6 +1340,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         billItems: NoSQLBillItem[];
         extendedFields?: Partial<ExtendedInvoiceFields>;
         fieldEvidence?: FieldEvidenceMap;
+        taxMode?: LineItemTaxMode;
+        discountBasis?: LineItemDiscountBasis;
       },
       shouldAutoSaveToMaster: boolean,
       options?: { isSameDraftRescan?: boolean; draftKey?: string }
@@ -1312,6 +1355,12 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       const nextFieldEvidence = mergeFieldEvidenceForEditor({
         incoming: result.fieldEvidence || {},
         current: fieldEvidenceRef.current,
+        isSameDraftRescan: isSameDraft,
+      });
+      const protectedItems = mergeReconstructedItemsWithManualEdits({
+        incomingItems: result.billItems || [],
+        currentItems: billItemsRef.current,
+        currentEvidence: fieldEvidenceRef.current,
         isSameDraftRescan: isSameDraft,
       });
       activeDraftIdentityRef.current =
@@ -1330,7 +1379,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       setVoucherType(result.voucherType || 'Tax Invoice');
       setPaymentMode(result.paymentMode || 'Cash / UPI');
       setExtraHeaderFields(result.extraHeaderFields || {});
-      setBillItems(result.billItems || []);
+      setBillItems(protectedItems);
+      setExtractedSubtotal(Number.isFinite(result.subtotal) ? result.subtotal : null);
+      setExtractedGrandTotal(Number.isFinite(result.grandTotal) ? result.grandTotal : null);
+      setDetectedTaxMode(result.taxMode || 'exclusive');
+      setDetectedDiscountBasis(result.discountBasis || 'before_tax');
       setCgstAmount(result.cgstAmount || 0);
       setSgstAmount(result.sgstAmount || 0);
       setIgstAmount(result.igstAmount || 0);
@@ -1344,13 +1397,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       Object.keys(result.extraHeaderFields || {}).forEach((k) => {
         if (k.trim()) newDynKeys.push(`hdr:${k.trim()}`);
       });
-      (result.billItems || []).forEach((it) => {
+      protectedItems.forEach((it) => {
         Object.keys(it.extraColumns || {}).forEach((k) => {
           if (k.trim()) newDynKeys.push(`itm:${k.trim()}`);
         });
       });
-      if ((result.billItems || []).length > 1) {
-        for (let i = 1; i <= Math.min(result.billItems.length, 20); i++) {
+      if (protectedItems.length > 1) {
+        for (let i = 1; i <= Math.min(protectedItems.length, 20); i++) {
           newDynKeys.push(`prod_${i}`);
         }
       }
@@ -1373,6 +1426,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         };
         setSavedDocuments((prev) => [newDoc, ...prev]);
 
+        const persistedExtended = editorStateToBillExtendedFields(nextExtended);
+
         const auditCheck = auditBillDraftOrRecord(
           {
             shopName: result.shopName,
@@ -1380,11 +1435,20 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             buyerGstin: result.buyerGstin,
             invoiceNumber: result.invoiceNumber,
             billDate: result.billDate,
-            subtotal: result.subtotal || result.grandTotal || 0,
+            voucherType: result.voucherType || 'Bill / Receipt',
+            subtotal: result.subtotal !== undefined ? result.subtotal : result.grandTotal || 0,
+            cgstAmount: result.cgstAmount || 0,
+            sgstAmount: result.sgstAmount || 0,
+            igstAmount: result.igstAmount || 0,
             taxAmount: result.taxAmount || 0,
             discountAmount: result.discountAmount || 0,
-            grandTotal: result.grandTotal || result.subtotal || 0,
+            otherCharges: persistedExtended.otherCharges,
+            roundOff: persistedExtended.roundOff,
+            grandTotal: result.grandTotal !== undefined ? result.grandTotal : result.subtotal || 0,
             confidence: result.confidence,
+            items: protectedItems,
+            taxMode: result.taxMode,
+            discountBasis: result.discountBasis,
             fieldEvidence: nextFieldEvidence,
           },
           []
@@ -1401,8 +1465,6 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             ? 'Pending Review'
             : 'Approved';
 
-        const persistedExtended = editorStateToBillExtendedFields(nextExtended);
-
         const newBill: NoSQLBillRecord = {
           id: `BILL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           clientId: activeClientId,
@@ -1416,18 +1478,18 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           placeOfSupply: result.placeOfSupply || '',
           voucherType: result.voucherType || 'Bill / Receipt',
           paymentMode: result.paymentMode || 'Cash / UPI',
-          subtotal: result.subtotal || result.grandTotal || 0,
+          subtotal: result.subtotal !== undefined ? result.subtotal : result.grandTotal || 0,
           cgstAmount: result.cgstAmount || 0,
           sgstAmount: result.sgstAmount || 0,
           igstAmount: result.igstAmount || 0,
           taxAmount: result.taxAmount || 0,
           discountAmount: result.discountAmount || 0,
-          grandTotal: result.grandTotal || result.subtotal || 0,
+          grandTotal: result.grandTotal !== undefined ? result.grandTotal : result.subtotal || 0,
           confidence: result.confidence,
           rawText: result.exactRawText,
           createdAt: nowStr,
           extraHeaderFields: result.extraHeaderFields || {},
-          items: result.billItems || [],
+          items: protectedItems,
           approvalStatus: initialApproval,
           needsReview: autoNeedsReview,
           auditTrail: [
@@ -1558,71 +1620,58 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               });
             }
 
-            const mappedItems: NoSQLBillItem[] = Array.isArray(d.billItems)
-              ? d.billItems.map((it: any, idx: number) => {
-                  const extraColsObj: Record<string, string> = {};
-                  if (Array.isArray(it.extraColumns)) {
-                    it.extraColumns.forEach((col: any) => {
-                      if (col?.columnName && col?.value !== undefined) {
-                        extraColsObj[String(col.columnName).trim()] = String(col.value).trim();
-                      }
-                    });
-                  }
-                  const qty = Number(it.quantity) || 1;
-                  const rate = Number(it.unitPrice) || 0;
-                  const taxable = Number(it.taxableValue) || Number((qty * rate).toFixed(2));
-                  const cgst = Number(it.cgstAmount) || 0;
-                  const sgst = Number(it.sgstAmount) || 0;
-                  const igst = Number(it.igstAmount) || 0;
-                  const total = Number(it.lineTotal) || Number((taxable + cgst + sgst + igst).toFixed(2));
-                  return {
-                    id: `item-${Date.now()}-${idx}`,
-                    itemName: String(it.itemName || `Item #${idx + 1}`),
-                    hsnSac: String(it.hsnSac || ''),
-                    quantity: qty,
-                    unit: String(it.unit || 'PCS'),
-                    unitPrice: rate,
-                    discount: Number(it.discount) || 0,
-                    taxableValue: taxable,
-                    gstRate: Number(it.gstRate) || 0,
-                    cgstAmount: cgst,
-                    sgstAmount: sgst,
-                    igstAmount: igst,
-                    lineTotal: total,
-                    extraColumns: extraColsObj,
-                  };
-                })
-              : [];
-
-            // Cross-check with deterministic line-item parser so no product row is ever missed
             const fallbackCrossCheck = parseFallbackBillFromRawText(combinedText, fileName, { pdfPages });
-            const finalItems =
-              fallbackCrossCheck.billItems.length > mappedItems.length
-                ? fallbackCrossCheck.billItems
-                : mappedItems;
 
-            const itemsTaxableSum = Number(finalItems.reduce((s, i) => s + i.taxableValue, 0).toFixed(2));
-            const itemsTotalSum = Number(finalItems.reduce((s, i) => s + i.lineTotal, 0).toFixed(2));
+            // Day 4: Coordinate-aware & header-aware table reconstruction merging Gemini Vision + PDF/text tables
+            const reconstructedTable = reconstructLineItemsFromDocument({
+              rawText: combinedText,
+              pdfPages,
+              aiItems: Array.isArray(d.billItems) ? d.billItems : undefined,
+              voucherType: String(d.voucherType || 'Tax Invoice'),
+            });
+
+            const finalItems =
+              reconstructedTable.items.length > 0
+                ? reconstructedTable.items
+                : fallbackCrossCheck.billItems;
+
+            const itemsTaxableSum = decSum(finalItems.map((i) => i.taxableValue));
+            const itemsTotalSum = decSum(finalItems.map((i) => i.lineTotal));
+            const parseHeaderNum = (val: unknown): number | null => {
+              if (val === undefined || val === null || val === '') return null;
+              const n = Number(val);
+              return Number.isFinite(n) ? roundDecimal(n, 2) : null;
+            };
+            const aiCgst = parseHeaderNum(d.cgstAmount);
+            const aiSgst = parseHeaderNum(d.sgstAmount);
+            const aiIgst = parseHeaderNum(d.igstAmount);
+            const aiTax = parseHeaderNum(d.taxAmount);
+            const aiSubtotal = parseHeaderNum(d.subtotal);
+            const aiGrandTotal = parseHeaderNum(d.grandTotal);
+            const aiDiscount = parseHeaderNum(d.discountAmount);
+
             const cgstTotal =
-              Number(d.cgstAmount) ||
-              fallbackCrossCheck.cgstAmount ||
-              Number(finalItems.reduce((s, i) => s + i.cgstAmount, 0).toFixed(2));
+              aiCgst !== null
+                ? aiCgst
+                : fallbackCrossCheck.cgstAmount || decSum(finalItems.map((i) => i.cgstAmount));
             const sgstTotal =
-              Number(d.sgstAmount) ||
-              fallbackCrossCheck.sgstAmount ||
-              Number(finalItems.reduce((s, i) => s + i.sgstAmount, 0).toFixed(2));
+              aiSgst !== null
+                ? aiSgst
+                : fallbackCrossCheck.sgstAmount || decSum(finalItems.map((i) => i.sgstAmount));
             const igstTotal =
-              Number(d.igstAmount) || Number(finalItems.reduce((s, i) => s + i.igstAmount, 0).toFixed(2));
+              aiIgst !== null ? aiIgst : decSum(finalItems.map((i) => i.igstAmount));
             const totalTax =
-              Number(d.taxAmount) ||
-              fallbackCrossCheck.taxAmount ||
-              Number((cgstTotal + sgstTotal + igstTotal).toFixed(2));
-            const subtotalVal = Number(d.subtotal) || fallbackCrossCheck.subtotal || itemsTaxableSum || itemsTotalSum;
+              aiTax !== null
+                ? aiTax
+                : fallbackCrossCheck.taxAmount || decSum([cgstTotal, sgstTotal, igstTotal]);
+            const subtotalVal =
+              aiSubtotal !== null
+                ? aiSubtotal
+                : fallbackCrossCheck.subtotal || itemsTaxableSum || itemsTotalSum;
             const grandTotalVal =
-              Number(d.grandTotal) ||
-              fallbackCrossCheck.grandTotal ||
-              itemsTotalSum ||
-              Number((subtotalVal + totalTax).toFixed(2));
+              aiGrandTotal !== null
+                ? aiGrandTotal
+                : fallbackCrossCheck.grandTotal || itemsTotalSum || decAdd(subtotalVal, totalTax);
 
             const rawShopName = String(d.shopName || '').trim();
             const cleanShopName =
@@ -1641,13 +1690,33 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             const resolvedPlaceOfSupply = String(d.placeOfSupply || '');
             const resolvedVoucherType = String(d.voucherType || 'Tax Invoice');
             const resolvedPaymentMode = String(d.paymentMode || fallbackCrossCheck.paymentMode || 'Cash / UPI');
-            const resolvedDiscount = Number(d.discountAmount) || 0;
+            const resolvedDiscount = aiDiscount !== null ? aiDiscount : 0;
 
             const extractedExtendedFields = extractExtendedFieldsFromBackendResponse(
               d as Record<string, unknown>
             );
 
-            const geminiFieldEvidence = buildGeminiFieldEvidenceMap({
+            // Day 4: Deterministic reconciliation (never mutates extracted printed values)
+            const reconciliationReport = reconcileInvoiceLineItems({
+              items: finalItems,
+              subtotal: subtotalVal,
+              cgstAmount: cgstTotal,
+              sgstAmount: sgstTotal,
+              igstAmount: igstTotal,
+              taxAmount: totalTax,
+              discountAmount: resolvedDiscount,
+              otherCharges: extractedExtendedFields.otherCharges,
+              roundOff: extractedExtendedFields.roundOff,
+              grandTotal: grandTotalVal,
+              sellerGstin: resolvedSellerGstin,
+              buyerGstin: resolvedBuyerGstin,
+              placeOfSupply: resolvedPlaceOfSupply,
+              voucherType: resolvedVoucherType,
+              taxMode: reconstructedTable.detectedTaxMode,
+              discountBasis: reconstructedTable.detectedDiscountBasis,
+            });
+
+            const baseGeminiEvidence = buildGeminiFieldEvidenceMap({
               extractedValues: {
                 shopName: cleanShopName,
                 sellerGstin: resolvedSellerGstin,
@@ -1674,12 +1743,21 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               totalPages: pageDataUrls.length,
             });
 
+            const geminiFieldEvidence = mergeLineItemProvenanceIntoEvidence({
+              baseEvidence: baseGeminiEvidence,
+              rowProvenance: reconstructedTable.rowProvenance,
+              reconciliation: reconciliationReport,
+            });
+
             if (pageDataUrls.length > 2) {
               notices.push(
                 `Vision AI image cap: analyzed the first 2 page images out of ${pageDataUrls.length} rendered pages${
                   embeddedCoordinateText.trim() ? ' (embedded PDF text from rendered pages was also supplied)' : ''
                 }. Verify totals and items on later pages.`
               );
+            }
+            if (reconstructedTable.notices.length > 0) {
+              notices.push(...reconstructedTable.notices);
             }
             setExtractionNotices(notices);
 
@@ -1719,6 +1797,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 billItems: finalItems,
                 extendedFields: extractedExtendedFields,
                 fieldEvidence: geminiFieldEvidence,
+                taxMode: reconstructedTable.detectedTaxMode,
+                discountBasis: reconstructedTable.detectedDiscountBasis,
               },
               shouldAutoSave,
               { isSameDraftRescan, draftKey }
@@ -1727,7 +1807,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             onProgress?.(
               100,
               notices.length > 0
-                ? `${shouldAutoSave ? 'Added to Master Sheet' : 'Extraction complete'} (see page-cap notice)`
+                ? `${shouldAutoSave ? 'Added to Master Sheet' : 'Extraction complete'} (see extraction notices)`
                 : shouldAutoSave
                 ? 'Added to Master Excel Sheet'
                 : 'Extraction complete'
@@ -1822,6 +1902,33 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       pdfPages,
       tesseractPages,
     });
+    const fallbackReconstructed = reconstructLineItemsFromDocument({
+      rawText: fullRawText,
+      pdfPages,
+      tesseractPages,
+      voucherType: fallbackParsed.voucherType,
+    });
+    const fallbackReconciliation = reconcileInvoiceLineItems({
+      items: fallbackParsed.billItems,
+      subtotal: fallbackParsed.subtotal,
+      cgstAmount: fallbackParsed.cgstAmount,
+      sgstAmount: fallbackParsed.sgstAmount,
+      igstAmount: fallbackParsed.igstAmount,
+      taxAmount: fallbackParsed.taxAmount,
+      discountAmount: fallbackParsed.discountAmount,
+      grandTotal: fallbackParsed.grandTotal,
+      sellerGstin: fallbackParsed.sellerGstin,
+      buyerGstin: fallbackParsed.buyerGstin,
+      placeOfSupply: fallbackParsed.placeOfSupply,
+      voucherType: fallbackParsed.voucherType,
+      taxMode: fallbackReconstructed.detectedTaxMode,
+      discountBasis: fallbackReconstructed.detectedDiscountBasis,
+    });
+    const mergedFallbackEvidence = mergeLineItemProvenanceIntoEvidence({
+      baseEvidence: fallbackParsed.fieldEvidence,
+      rowProvenance: fallbackReconstructed.rowProvenance,
+      reconciliation: fallbackReconciliation,
+    });
     const ocrConfValues = tesseractPages
       .map((p) => p.pageConfidence)
       .filter((c): c is number => typeof c === 'number' && Number.isFinite(c));
@@ -1830,6 +1937,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         ? Number((ocrConfValues.reduce((a, b) => a + b, 0) / ocrConfValues.length).toFixed(1))
         : 0;
 
+    if (fallbackReconstructed.notices.length > 0) {
+      notices.push(...fallbackReconstructed.notices);
+    }
     setExtractionNotices(notices);
     setScanStepIndex(3);
     setOcrProgressPercent(100);
@@ -1843,7 +1953,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         exactRawText: fullRawText,
         confidence: fallbackConfidence,
         extendedFields: {},
-        fieldEvidence: fallbackParsed.fieldEvidence,
+        fieldEvidence: mergedFallbackEvidence,
+        taxMode: fallbackReconstructed.detectedTaxMode,
+        discountBasis: fallbackReconstructed.detectedDiscountBasis,
       },
       shouldAutoSave,
       { isSameDraftRescan, draftKey }
@@ -1907,10 +2019,15 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           setInvoiceNumber(reparsed.invoiceNumber);
         }
         if (!existingEvidence.billDate?.userEdited && reparsed.billDate) setBillDate(reparsed.billDate);
-        const anyItemEdited = Object.entries(existingEvidence).some(
-          ([k, ev]) => k.startsWith('items[') && ev?.userEdited
-        );
-        if (!anyItemEdited && reparsed.billItems.length > 0) setBillItems(reparsed.billItems);
+        if (reparsed.billItems.length > 0) {
+          const protectedRescanItems = mergeReconstructedItemsWithManualEdits({
+            incomingItems: reparsed.billItems,
+            currentItems: billItemsRef.current,
+            currentEvidence: existingEvidence,
+            isSameDraftRescan: true,
+          });
+          setBillItems(protectedRescanItems);
+        }
         applyFieldEvidenceState(
           mergeFieldEvidenceForEditor({
             incoming: reparsed.fieldEvidence,
@@ -2426,18 +2543,36 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     }
   };
 
-  // Calculations for Active Bill Editor
+  // Calculations for Active Bill Editor (decimal-safe, never silently overwriting printed totals)
   const calculatedSubtotal = useMemo(
-    () => Number(billItems.reduce((sum, item) => sum + (Number(item.taxableValue) || 0), 0).toFixed(2)),
+    () => decSum(billItems.map((item) => Number(item.taxableValue) || 0)),
+    [billItems]
+  );
+
+  const lineCessTotal = useMemo(
+    () => decSum(billItems.map((item) => Number(item.cessAmount) || 0)),
     [billItems]
   );
 
   const calculatedGrandTotal = useMemo(
-    () => Number((calculatedSubtotal + Number(taxAmount || 0) - Number(discountAmount || 0)).toFixed(2)),
-    [calculatedSubtotal, taxAmount, discountAmount]
+    () =>
+      decSub(
+        decSum([
+          calculatedSubtotal,
+          Number(taxAmount || 0),
+          lineCessTotal,
+          typeof otherCharges === 'number' && Number.isFinite(otherCharges) ? otherCharges : 0,
+          typeof roundOff === 'number' && Number.isFinite(roundOff) ? roundOff : 0,
+        ]),
+        Number(discountAmount || 0)
+      ),
+    [calculatedSubtotal, taxAmount, lineCessTotal, otherCharges, roundOff, discountAmount]
   );
 
-  // Update Line Item in Editor
+  const effectiveSaveSubtotal = extractedSubtotal !== null ? extractedSubtotal : calculatedSubtotal;
+  const effectiveSaveGrandTotal = extractedGrandTotal !== null ? extractedGrandTotal : calculatedGrandTotal;
+
+  // Update Line Item in Editor (decimal-safe, IGST/CGST+SGST aware, tracks manualEditedFields)
   const handleUpdateItem = (id: string, field: keyof NoSQLBillItem, rawVal: string) => {
     const itemIdx = billItems.findIndex((it) => it.id === id);
     if (itemIdx >= 0) {
@@ -2448,30 +2583,82 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         `${field === 'itemName' ? rawVal : prevItem.itemName} (${String(field)}=${rawVal})`
       );
     }
+    const sellerCode = sellerGstin.trim().slice(0, 2);
+    const buyerCode = buyerGstin.trim().slice(0, 2);
+    const headerInterState = Boolean(
+      sellerCode && buyerCode && /^\d{2}$/.test(sellerCode) && /^\d{2}$/.test(buyerCode) && sellerCode !== buyerCode
+    );
+
     setBillItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const updated = { ...item };
+        const updated: NoSQLBillItem = {
+          ...item,
+          manualEditedFields: Array.from(new Set([...(item.manualEditedFields || []), String(field)])),
+        };
         if (field === 'itemName' || field === 'hsnSac' || field === 'unit') {
           (updated as any)[field] = rawVal;
         } else {
-          const num = parseFloat(rawVal) || 0;
+          const parsedNum = parseFloat(rawVal);
+          const num = Number.isFinite(parsedNum) ? parsedNum : 0;
           (updated as any)[field] = num;
-          if (field === 'quantity' || field === 'unitPrice' || field === 'discount') {
-            updated.taxableValue = Number((updated.quantity * updated.unitPrice - updated.discount).toFixed(2));
-            if (updated.gstRate > 0) {
-              const gstTotal = Number(((updated.taxableValue * updated.gstRate) / 100).toFixed(2));
-              updated.cgstAmount = Number((gstTotal / 2).toFixed(2));
-              updated.sgstAmount = Number((gstTotal / 2).toFixed(2));
+
+          const rowInterState =
+            headerInterState ||
+            (Math.abs(updated.igstAmount) > 0 && updated.cgstAmount === 0 && updated.sgstAmount === 0);
+
+          if (
+            field === 'quantity' ||
+            field === 'unitPrice' ||
+            field === 'discount' ||
+            field === 'discountPercent' ||
+            field === 'cessAmount'
+          ) {
+            const gross = decMul(updated.quantity, updated.unitPrice);
+            updated.grossAmount = gross;
+            if (field === 'discountPercent') {
+              updated.discount = decPct(gross, num);
             }
-            updated.lineTotal = Number(
-              (updated.taxableValue + updated.cgstAmount + updated.sgstAmount + updated.igstAmount).toFixed(2)
-            );
+            updated.taxableValue = decSub(gross, updated.discount || 0);
+            if (updated.gstRate > 0) {
+              const gstTotal = decPct(updated.taxableValue, updated.gstRate);
+              if (rowInterState) {
+                updated.igstAmount = gstTotal;
+                updated.cgstAmount = 0;
+                updated.sgstAmount = 0;
+              } else {
+                const half = roundDecimal(gstTotal / 2, 2);
+                updated.cgstAmount = half;
+                updated.sgstAmount = decSub(gstTotal, half);
+                updated.igstAmount = 0;
+              }
+            }
+            updated.lineTotal = decSum([
+              updated.taxableValue,
+              updated.cgstAmount,
+              updated.sgstAmount,
+              updated.igstAmount,
+              updated.cessAmount || 0,
+            ]);
           } else if (field === 'gstRate') {
-            const gstTotal = Number(((updated.taxableValue * num) / 100).toFixed(2));
-            updated.cgstAmount = Number((gstTotal / 2).toFixed(2));
-            updated.sgstAmount = Number((gstTotal / 2).toFixed(2));
-            updated.lineTotal = Number((updated.taxableValue + gstTotal + updated.igstAmount).toFixed(2));
+            const gstTotal = decPct(updated.taxableValue, num);
+            if (rowInterState) {
+              updated.igstAmount = gstTotal;
+              updated.cgstAmount = 0;
+              updated.sgstAmount = 0;
+            } else {
+              const half = roundDecimal(gstTotal / 2, 2);
+              updated.cgstAmount = half;
+              updated.sgstAmount = decSub(gstTotal, half);
+              updated.igstAmount = 0;
+            }
+            updated.lineTotal = decSum([
+              updated.taxableValue,
+              updated.cgstAmount,
+              updated.sgstAmount,
+              updated.igstAmount,
+              updated.cessAmount || 0,
+            ]);
           }
         }
         return updated;
@@ -2585,13 +2772,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       placeOfSupply: placeOfSupply.trim(),
       voucherType,
       paymentMode,
-      subtotal: calculatedSubtotal,
+      subtotal: effectiveSaveSubtotal,
       cgstAmount,
       sgstAmount,
       igstAmount,
       taxAmount,
       discountAmount,
-      grandTotal: calculatedGrandTotal,
+      grandTotal: effectiveSaveGrandTotal,
       confidence: confidenceScore || 100,
       rawText: extractedText,
       createdAt: nowStr,
@@ -2659,13 +2846,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       ...(newBill.extraHeaderFields || {}),
     };
 
-    const mergedSubtotal = Number((existingBill.subtotal + newBill.subtotal).toFixed(2));
-    const mergedCgst = Number((existingBill.cgstAmount + newBill.cgstAmount).toFixed(2));
-    const mergedSgst = Number((existingBill.sgstAmount + newBill.sgstAmount).toFixed(2));
-    const mergedIgst = Number((existingBill.igstAmount + newBill.igstAmount).toFixed(2));
-    const mergedTax = Number((existingBill.taxAmount + newBill.taxAmount).toFixed(2));
-    const mergedDiscount = Number((existingBill.discountAmount + newBill.discountAmount).toFixed(2));
-    const mergedGrandTotal = Number((existingBill.grandTotal + newBill.grandTotal).toFixed(2));
+    const mergedSubtotal = decAdd(existingBill.subtotal, newBill.subtotal);
+    const mergedCgst = decAdd(existingBill.cgstAmount, newBill.cgstAmount);
+    const mergedSgst = decAdd(existingBill.sgstAmount, newBill.sgstAmount);
+    const mergedIgst = decAdd(existingBill.igstAmount, newBill.igstAmount);
+    const mergedTax = decAdd(existingBill.taxAmount, newBill.taxAmount);
+    const mergedDiscount = decAdd(existingBill.discountAmount, newBill.discountAmount);
+    const mergedGrandTotal = decAdd(existingBill.grandTotal, newBill.grandTotal);
     const combinedRawText =
       newBill.rawText && newBill.rawText !== existingBill.rawText
         ? [existingBill.rawText, newBill.rawText].filter(Boolean).join('\n\n--- MERGED BILL ---\n\n')
@@ -2825,7 +3012,17 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           } else if (col.key === 'hsnSac') {
             cells[col.key] = combinedHsn;
           } else if (col.key === 'quantity') {
-            cells[col.key] = totalQty || 1;
+            cells[col.key] = totalQty;
+          } else if (col.key === 'grossAmount') {
+            cells[col.key] = decSum(
+              bill.items.map((i) =>
+                typeof i.grossAmount === 'number' ? i.grossAmount : decMul(i.quantity, i.unitPrice)
+              )
+            );
+          } else if (col.key === 'discountPercent') {
+            cells[col.key] = '';
+          } else if (col.key === 'cessAmount') {
+            cells[col.key] = decSum(bill.items.map((i) => i.cessAmount || 0));
           } else if (col.key === 'taxableValue') {
             cells[col.key] = bill.subtotal;
           } else if (col.key === 'grandTotal') {
@@ -3114,7 +3311,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     showToast(`Exported ${filteredBills.length} invoices & line items to SQL (${filename})!`);
   };
 
-  // Real-time CA Audit & Validation for Active Bill Draft
+  // Real-time CA Audit & Validation for Active Bill Draft (includes Day 4 deterministic line-item reconciliation)
   const currentBillAudit = useMemo(
     () =>
       auditBillDraftOrRecord(
@@ -3124,11 +3321,20 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           buyerGstin,
           invoiceNumber,
           billDate,
-          subtotal: calculatedSubtotal,
+          voucherType,
+          subtotal: effectiveSaveSubtotal,
+          cgstAmount,
+          sgstAmount,
+          igstAmount,
           taxAmount,
           discountAmount,
-          grandTotal: calculatedGrandTotal,
+          otherCharges,
+          roundOff,
+          grandTotal: effectiveSaveGrandTotal,
           confidence: confidenceScore,
+          items: billItems,
+          taxMode: detectedTaxMode,
+          discountBasis: detectedDiscountBasis,
           fieldEvidence,
         },
         savedBills
@@ -3139,11 +3345,20 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       buyerGstin,
       invoiceNumber,
       billDate,
-      calculatedSubtotal,
+      voucherType,
+      effectiveSaveSubtotal,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
       taxAmount,
       discountAmount,
-      calculatedGrandTotal,
+      otherCharges,
+      roundOff,
+      effectiveSaveGrandTotal,
       confidenceScore,
+      billItems,
+      detectedTaxMode,
+      detectedDiscountBasis,
       fieldEvidence,
       savedBills,
     ]
@@ -3300,6 +3515,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setTaxAmount(target.taxAmount);
     setDiscountAmount(target.discountAmount);
     setBillItems(target.items || []);
+    setExtractedSubtotal(Number.isFinite(target.subtotal) ? target.subtotal : null);
+    setExtractedGrandTotal(Number.isFinite(target.grandTotal) ? target.grandTotal : null);
+    setDetectedTaxMode(target.items?.[0]?.taxMode || 'exclusive');
+    setDetectedDiscountBasis(target.items?.[0]?.discountBasis || 'before_tax');
     setExtractedText(target.rawText || '');
     applyExtendedEditorState(billRecordToExtendedEditorState(target));
     applyFieldEvidenceState(target.fieldEvidence ? { ...target.fieldEvidence } : {});
@@ -5775,6 +5994,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                                         evidence={fieldEvidence[`items[${idx}]`]}
                                         align="left"
                                       />
+                                      <LineItemAuditBadge
+                                        rowIndex={idx}
+                                        result={currentBillAudit.lineItemReconciliation?.rowResults[idx]}
+                                        align="left"
+                                      />
                                     </div>
                                   </td>
                                   <td className="p-1.5">
@@ -5784,6 +6008,29 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                                       onChange={(e) => handleUpdateItem(item.id, 'itemName', e.target.value)}
                                       className="w-full bg-transparent px-2 py-1 rounded border border-transparent focus:border-indigo-500 focus:bg-[var(--bg-card)] focus:outline-none font-medium"
                                     />
+                                    {userMode === 'ca_mode' &&
+                                      (item.discount !== 0 ||
+                                        (item.cessAmount || 0) !== 0 ||
+                                        item.uomConversion) && (
+                                        <div className="px-2 pt-0.5 text-[10px] text-[var(--text-muted)] flex flex-wrap gap-x-2">
+                                          {item.discount !== 0 && (
+                                            <span>
+                                              Disc: ₹{Number(item.discount).toFixed(2)}
+                                              {typeof item.discountPercent === 'number'
+                                                ? ` (${item.discountPercent}%)`
+                                                : ''}
+                                            </span>
+                                          )}
+                                          {(item.cessAmount || 0) !== 0 && (
+                                            <span>Cess: ₹{Number(item.cessAmount).toFixed(2)}</span>
+                                          )}
+                                          {item.uomConversion && (
+                                            <span>
+                                              UOM: {item.uomConversion.rawExpression || `1 ${item.unit} = ${item.uomConversion.factor} ${item.uomConversion.baseUnit}`}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
                                   </td>
                                   {userMode === 'ca_mode' && (
                                     <td className="p-1.5">
@@ -5799,6 +6046,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                                   <td className="p-1.5">
                                     <input
                                       type="number"
+                                      step="any"
                                       value={item.quantity}
                                       onChange={(e) => handleUpdateItem(item.id, 'quantity', e.target.value)}
                                       className="w-full text-right bg-transparent px-1.5 py-1 rounded border border-transparent focus:border-indigo-500 focus:bg-[var(--bg-card)] font-mono"
@@ -5817,6 +6065,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                                     <td className="p-1.5">
                                       <input
                                         type="number"
+                                        step="any"
                                         value={item.gstRate}
                                         onChange={(e) => handleUpdateItem(item.id, 'gstRate', e.target.value)}
                                         className="w-full text-right bg-transparent px-1.5 py-1 rounded border border-transparent focus:border-indigo-500 focus:bg-[var(--bg-card)] font-mono"
@@ -5841,6 +6090,12 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                         </tbody>
                       </table>
                     </div>
+
+                    <InvoiceReconciliationBar
+                      report={currentBillAudit.lineItemReconciliation}
+                      extractedGrandTotal={extractedGrandTotal}
+                      calculatedGrandTotal={calculatedGrandTotal}
+                    />
                   </div>
 
                   {/* Summary Totals & Save Action */}
@@ -5851,7 +6106,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                           <span className="block text-[var(--text-muted)]">Net / Subtotal</span>
                           <FieldEvidenceBadge fieldLabel="Subtotal" evidence={fieldEvidence.subtotal} align="left" />
                         </div>
-                        <span className="font-mono font-bold text-sm">₹{calculatedSubtotal.toFixed(2)}</span>
+                        <span className="font-mono font-bold text-sm">
+                          ₹{effectiveSaveSubtotal.toFixed(2)}
+                        </span>
                       </div>
                       <div className="flex xs:block items-center justify-between">
                         <div className="flex items-center gap-1.5">
@@ -5876,7 +6133,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                           <FieldEvidenceBadge fieldLabel="Grand Total" evidence={fieldEvidence.grandTotal} />
                         </div>
                         <span className="font-mono font-black text-base text-indigo-500">
-                          ₹{calculatedGrandTotal.toFixed(2)}
+                          ₹{effectiveSaveGrandTotal.toFixed(2)}
                         </span>
                       </div>
                     </div>

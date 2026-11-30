@@ -289,7 +289,7 @@ Task:
    - "isBillOfEntry": true if this is an import Customs Bill of Entry, false if regular domestic invoice, null if unclear.
    - "boeNumber", "boeDate", "portCode": Bill of Entry number, date (YYYY-MM-DD), and customs port code (e.g. INNSA1) if applicable.
    - "subtotal" (taxable value), "cgstAmount", "sgstAmount", "igstAmount", "taxAmount", "discountAmount", "otherCharges" (number or null), "roundOff" (number or null), "grandTotal".
-   - "billItems": Extract EVERY SINGLE product/service row across all pages without skipping any row. Include: "itemName", "hsnSac", "quantity", "unit", "unitPrice", "discount", "taxableValue", "gstRate", "cgstAmount", "sgstAmount", "igstAmount", "lineTotal".
+   - "billItems": Extract EVERY SINGLE product/service row across all pages without skipping any row. Stitch wrapped multi-line descriptions belonging to the same item row, ignore repeated table headers on continuation pages, preserve negative quantities/amounts on Credit Notes, and leave missing/blank cells as null or "" (NEVER invent missing gstRate, unit, quantity, or tax amounts). Include: "itemName", "hsnSac", "quantity", "unit", "unitPrice", "grossAmount", "discount", "discountPercent", "taxableValue", "gstRate", "cgstAmount", "sgstAmount", "igstAmount", "cessAmount", "lineTotal", "taxMode" ("exclusive"|"inclusive"|"exempt"|"zero_rated"|"unknown"), "discountBasis" ("before_tax"|"after_tax"|"invoice_level"|"unknown"), "pageNumber" (1-based integer if known else null).
    - "fieldEvidence" (optional): Keyed by exact field name (e.g., "shopName", "sellerGstin", "invoiceNumber", "billDate", "grandTotal", "irn", "ewayBillNo", "poNumber", "dueDate", "bankIfsc", "boeNumber", "items[0]") with { "snippet": short verbatim supporting text (<= 140 chars), "pageNumber": 1-based page integer ONLY if known, "confidence": optional 0-100 model-reported uncalibrated score }. Omit fields when reliable evidence is unavailable.
 
 Return ONLY a valid JSON object matching this exact schema:
@@ -338,16 +338,22 @@ Return ONLY a valid JSON object matching this exact schema:
     {
       "itemName": "",
       "hsnSac": "",
-      "quantity": 1,
-      "unit": "PCS",
-      "unitPrice": 0,
-      "discount": 0,
-      "taxableValue": 0,
-      "gstRate": 0,
-      "cgstAmount": 0,
-      "sgstAmount": 0,
-      "igstAmount": 0,
-      "lineTotal": 0,
+      "quantity": null,
+      "unit": "",
+      "unitPrice": null,
+      "grossAmount": null,
+      "discount": null,
+      "discountPercent": null,
+      "taxableValue": null,
+      "gstRate": null,
+      "cgstAmount": null,
+      "sgstAmount": null,
+      "igstAmount": null,
+      "cessAmount": null,
+      "lineTotal": null,
+      "taxMode": "unknown",
+      "discountBasis": "unknown",
+      "pageNumber": null,
       "extraColumns": []
     }
   ],

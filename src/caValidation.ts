@@ -4,6 +4,15 @@ import {
   stripFieldEvidenceForAccountingExport,
   type FieldEvidenceMap,
 } from './fieldEvidence';
+import {
+  decDiff,
+  decSub,
+  decSum,
+  reconcileInvoiceLineItems,
+  type InvoiceReconciliationReport,
+  type LineItemDiscountBasis,
+  type LineItemTaxMode,
+} from './lineItemReconciliation';
 
 export const INDIAN_GST_STATE_CODES: Record<string, string> = {
   '01': 'Jammu & Kashmir',
@@ -171,6 +180,7 @@ export interface BillAuditResult {
   isLowConfidence: boolean;
   lowConfidenceFields: Array<{ fieldKey: string; confidenceValue: number }>;
   missingMandatoryFields: string[];
+  lineItemReconciliation?: InvoiceReconciliationReport;
   flags: Array<{
     severity: 'ok' | 'warning' | 'error';
     label: string;
@@ -187,10 +197,20 @@ export function auditBillDraftOrRecord(
     invoiceNumber: string;
     billDate: string;
     subtotal: number;
+    cgstAmount?: number;
+    sgstAmount?: number;
+    igstAmount?: number;
     taxAmount: number;
     discountAmount: number;
+    otherCharges?: number;
+    roundOff?: number;
     grandTotal: number;
     confidence: number;
+    voucherType?: string;
+    items?: NoSQLBillItem[];
+    taxMode?: LineItemTaxMode;
+    discountBasis?: LineItemDiscountBasis;
+    configuredTolerance?: number;
     fieldEvidence?: FieldEvidenceMap;
   },
   existingBills: NoSQLBillRecord[]
@@ -224,11 +244,46 @@ export function auditBillDraftOrRecord(
   const sub = Number(draft.subtotal) || 0;
   const tax = Number(draft.taxAmount) || 0;
   const disc = Number(draft.discountAmount) || 0;
+  const other = typeof draft.otherCharges === 'number' && Number.isFinite(draft.otherCharges) ? draft.otherCharges : 0;
+  const roundOff = typeof draft.roundOff === 'number' && Number.isFinite(draft.roundOff) ? draft.roundOff : 0;
   const grand = Number(draft.grandTotal) || 0;
-  const expectedGrandTotal = Number((sub + tax - disc).toFixed(2));
-  const mathVariance = Number(Math.abs(expectedGrandTotal - grand).toFixed(2));
-  // Allow ₹1.50 rounding tolerance for Indian retail/GST rounding off
-  const isTaxMathConsistent = grand === 0 || mathVariance <= 1.5;
+
+  const lineItemReconciliation =
+    Array.isArray(draft.items) && draft.items.length > 0
+      ? reconcileInvoiceLineItems({
+          items: draft.items,
+          subtotal: sub,
+          cgstAmount: draft.cgstAmount,
+          sgstAmount: draft.sgstAmount,
+          igstAmount: draft.igstAmount,
+          taxAmount: tax,
+          discountAmount: disc,
+          otherCharges: other,
+          roundOff,
+          grandTotal: grand,
+          sellerGstin: draft.sellerGstin,
+          buyerGstin: draft.buyerGstin,
+          voucherType: draft.voucherType,
+          taxMode: draft.taxMode,
+          discountBasis: draft.discountBasis,
+          configuredTolerance: draft.configuredTolerance,
+        })
+      : undefined;
+
+  const expectedGrandTotal = lineItemReconciliation
+    ? lineItemReconciliation.sums.expectedInvoiceGrandTotal
+    : decSub(decSum([sub, tax, other, roundOff]), disc, 2);
+  const mathVariance = decDiff(expectedGrandTotal, grand, 2);
+  // Respect configured tolerance when provided; keep existing ₹1.50 header fallback only when no line items or explicit roundOff exist
+  const headerTolerance =
+    typeof draft.configuredTolerance === 'number' && Number.isFinite(draft.configuredTolerance)
+      ? draft.configuredTolerance
+      : lineItemReconciliation
+      ? lineItemReconciliation.toleranceUsed
+      : 1.5;
+  const isTaxMathConsistent =
+    (grand === 0 && sub === 0) ||
+    (mathVariance <= headerTolerance && !(lineItemReconciliation && lineItemReconciliation.mismatchCount > 0));
 
   const isLowConfidence = Number(draft.confidence) > 0 && Number(draft.confidence) < 80;
 
@@ -303,6 +358,17 @@ export function auditBillDraftOrRecord(
     });
   }
 
+  if (lineItemReconciliation && lineItemReconciliation.needsReview) {
+    flags.push({
+      severity: 'warning',
+      label: `Line-Item Audit (${lineItemReconciliation.reviewRowCount} row${lineItemReconciliation.reviewRowCount === 1 ? '' : 's'} / ${lineItemReconciliation.mismatchCount} mismatch${lineItemReconciliation.mismatchCount === 1 ? '' : 'es'})`,
+      detail:
+        lineItemReconciliation.summaryReasons[0] ||
+        lineItemReconciliation.rowResults.find((r) => r.reviewReasons.length > 0)?.reviewReasons[0] ||
+        'One or more line items have missing cells, unknown tax/discount basis, or arithmetic mismatches.',
+    });
+  }
+
   let status: BillAuditResult['status'] = 'VERIFIED';
   if (flags.some((f) => f.severity === 'error')) {
     status = 'EXCEPTION';
@@ -322,6 +388,7 @@ export function auditBillDraftOrRecord(
     isLowConfidence,
     lowConfidenceFields,
     missingMandatoryFields,
+    ...(lineItemReconciliation ? { lineItemReconciliation } : {}),
     flags,
   };
 }
@@ -528,7 +595,7 @@ export function exportBillsToSqlFile(bills: NoSQLBillRecord[], filename: string)
       )}, ${sqlEscape(Number(b.taxAmount) || 0)}, ${sqlEscape(
         Number(b.discountAmount) || 0
       )}, ${sqlEscape(Number(b.grandTotal) || 0)}, ${sqlEscape(
-        Number(b.confidence) || 95
+        Number.isFinite(Number(b.confidence)) ? Number(b.confidence) : 0
       )}, ${sqlEscape(b.createdAt)});`
     );
 
@@ -538,7 +605,7 @@ export function exportBillsToSqlFile(bills: NoSQLBillRecord[], filename: string)
           item.id
         )}, ${sqlEscape(b.id)}, ${sqlEscape(item.itemName)}, ${sqlEscape(
           item.hsnSac
-        )}, ${sqlEscape(Number(item.quantity) || 1)}, ${sqlEscape(item.unit)}, ${sqlEscape(
+        )}, ${sqlEscape(Number.isFinite(Number(item.quantity)) ? Number(item.quantity) : 0)}, ${sqlEscape(item.unit)}, ${sqlEscape(
           Number(item.unitPrice) || 0
         )}, ${sqlEscape(Number(item.taxableValue) || 0)}, ${sqlEscape(
           Number(item.gstRate) || 0

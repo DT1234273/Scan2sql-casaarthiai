@@ -1,4 +1,8 @@
 import type { DocType, NoSQLBillItem, NoSQLBillRecord } from './App';
+import {
+  reconstructLineItemsFromDocument,
+  stripInternalLineItemMetaForExport,
+} from './lineItemReconciliation';
 
 export type ExtractionSourceLayer =
   | 'pdf_text_layer'
@@ -51,10 +55,20 @@ export interface FieldEvidenceRecord {
 
 export type FieldEvidenceMap = Record<string, FieldEvidenceRecord>;
 
+export interface PdfEvidenceChunk {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  text: string;
+}
+
 export interface PdfEvidenceLine {
   pageNumber: number;
   text: string;
   boundingBox: EvidenceBoundingBox;
+  chunks?: PdfEvidenceChunk[];
 }
 
 export interface PdfPageEvidence {
@@ -469,6 +483,16 @@ export function extractStructuredPdfPageEvidence(params: {
             ...(pageWidth > 0 ? { pageWidth: Number(pageWidth.toFixed(2)) } : {}),
             ...(pageHeight > 0 ? { pageHeight: Number(pageHeight.toFixed(2)) } : {}),
           },
+          chunks: line.chunks
+            .filter((ch) => ch.text.trim().length > 0)
+            .map((ch) => ({
+              x: Number(ch.x.toFixed(2)),
+              y: Number(ch.y.toFixed(2)),
+              width: Number(ch.width.toFixed(2)),
+              height: Number(ch.height.toFixed(2)),
+              fontSize: Number(ch.fontSize.toFixed(2)),
+              text: ch.text,
+            })),
         });
       }
     }
@@ -931,110 +955,126 @@ export function parseFallbackBillWithEvidence(
   const ignoreLineRegex =
     /(?:subtotal|sub\s*total|उप-योग|कुल\s*छूट|कुल\s*राशि|कुल\s*योग|total\s*tax|tax\s*\/\s*gst|tax\s*\|\s*gst|cgst|sgst|igst|vat|grand\s*total|net\s*amount|amount\s*payable|total\s*taxable|balance|change|payment|cashier|thank\s*you|धन्यवाद|gstin|invoice\s*no|invoice\s*:|bill\s*no|date\s*:|time\s*:|phone|mobile|address|discount|round\s*off|bank|ifsc|terms|signatory|demo\s*sample|not\s*a\s*real|synthetic\s*data|central\s*plaza|market\s*road|sg\s*highway|industrial\s*estate|doctor\s*:|customer\s*:|buyer\s*:|place\s*of\s*supply)/i;
 
-  for (const line of lines) {
-    if (ignoreLineRegex.test(line)) continue;
-    if (/^(item|description|particulars|वस्तु|दवा|sl\s*no|sr\s*no|qty|quantity|rate|price|amount|hsn)\b/i.test(line)) {
-      continue;
-    }
-
-    const priceTailMatch = line.match(
-      /^(.+?)\s+(?:(\d{4,8})\s+)?(?:(\d+(?:\.\d+)?)|([a-zA-Z|!]{1,2}))\s*(?:x|X|\s)\s*(?:[₹$¥€£%zZxXrRsS.?]+\s*)?(\d+(?:,\d{3})*(?:\.\d{1,2}))\s+(?:[₹$¥€£%zZxXrRsS.?]+\s*)?(\d+(?:,\d{3})*(?:\.\d{1,2}))$/
-    );
-    if (priceTailMatch) {
-      let itemName = priceTailMatch[1].replace(/^[\d.)\s-]+/, '').trim();
-      let hsnSac = priceTailMatch[2] ? priceTailMatch[2].trim() : '';
-      let quantity = priceTailMatch[3] ? parseNum(priceTailMatch[3]) : 0;
-      let unitPrice = parseNum(priceTailMatch[5]);
-      const lineTotal = parseNum(priceTailMatch[6]);
-
-      const inlineHsn = itemName.match(/\(?\bHSN\s*[:.-]?\s*(\d{4,8})\)?/i);
-      if (inlineHsn?.[1]) {
-        hsnSac = hsnSac || inlineHsn[1];
-        itemName = itemName.replace(inlineHsn[0], '').trim();
+  // Try Day 4 coordinate/header-aware line-item table reconstruction first when structured headers exist
+  const structuredTable = reconstructLineItemsFromDocument({
+    rawText,
+    pdfPages: options?.pdfPages,
+    tesseractPages: options?.tesseractPages,
+  });
+  if (structuredTable.items.length > 0) {
+    structuredTable.items.forEach((it, idx) => {
+      billItems.push(it);
+      const prov = structuredTable.rowProvenance[idx];
+      if (prov?.evidenceSnippet) {
+        matchedSnippets[`items[${idx}]`] = prov.evidenceSnippet;
       }
-
-      if (itemName.length >= 2 && /[A-Za-z\u0900-\u097F]/.test(itemName) && lineTotal > 0) {
-        if (unitPrice > lineTotal && quantity >= 1) {
-          const expectedRate = Number((lineTotal / quantity).toFixed(2));
-          if (expectedRate > 0) unitPrice = expectedRate;
-        }
-        if (unitPrice > 0 && lineTotal >= unitPrice) {
-          const ratio = lineTotal / unitPrice;
-          if (quantity <= 0 || Math.abs(quantity * unitPrice - lineTotal) > 0.5) {
-            if (Math.abs(ratio - Math.round(ratio)) < 0.02 && Math.round(ratio) >= 1 && Math.round(ratio) <= 1000) {
-              quantity = Math.round(ratio);
-            }
-          }
-        }
-        if (quantity <= 0) quantity = 1;
-        if (unitPrice <= 0) unitPrice = Number((lineTotal / quantity).toFixed(2));
-
-        const itemIdx = billItems.length;
-        billItems.push({
-          id: `item-${Date.now()}-${itemIdx}`,
-          itemName,
-          hsnSac,
-          quantity,
-          unit: 'PCS',
-          unitPrice,
-          discount: 0,
-          taxableValue: lineTotal,
-          gstRate: 0,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          lineTotal,
-          extraColumns: {},
-        });
-        matchedSnippets[`items[${itemIdx}]`] = line;
+    });
+  } else {
+    for (const line of lines) {
+      if (ignoreLineRegex.test(line)) continue;
+      if (/^(item|description|particulars|वस्तु|दवा|sl\s*no|sr\s*no|qty|quantity|rate|price|amount|hsn)\b/i.test(line)) {
         continue;
       }
-    }
 
-    const cols = line
-      .split(/\s*\|\s*|\s{2,}/)
-      .map((c) => c.trim())
-      .filter(Boolean);
-    if (cols.length >= 2) {
-      const numericCols = cols
-        .slice(1)
-        .map((c) => parseNum(c))
-        .filter((n) => n > 0);
-      const nameCandidate = cols[0].replace(/^\d+[.)\s-]+/, '').trim();
-      if (nameCandidate.length >= 2 && /[A-Za-z\u0900-\u097F]/.test(nameCandidate) && numericCols.length >= 1) {
-        const lineTotal = numericCols[numericCols.length - 1];
-        let qty = numericCols.length >= 2 && numericCols[0] < 1000 ? numericCols[0] : 1;
-        let unitPrice =
-          numericCols.length >= 3
-            ? numericCols[numericCols.length - 2]
-            : Number((lineTotal / (qty || 1)).toFixed(2));
-        if (unitPrice > lineTotal && qty >= 1) {
-          unitPrice = Number((lineTotal / qty).toFixed(2));
+      const priceTailMatch = line.match(
+        /^(.+?)\s+(?:(\d{4,8})\s+)?(?:(\d+(?:\.\d+)?)|([a-zA-Z|!]{1,2}))\s*(?:x|X|\s)\s*(?:[₹$¥€£%zZxXrRsS.?]+\s*)?(\d+(?:,\d{3})*(?:\.\d{1,2}))\s+(?:[₹$¥€£%zZxXrRsS.?]+\s*)?(\d+(?:,\d{3})*(?:\.\d{1,2}))$/
+      );
+      if (priceTailMatch) {
+        let itemName = priceTailMatch[1].replace(/^[\d.)\s-]+/, '').trim();
+        let hsnSac = priceTailMatch[2] ? priceTailMatch[2].trim() : '';
+        let quantity = priceTailMatch[3] ? parseNum(priceTailMatch[3]) : 0;
+        let unitPrice = parseNum(priceTailMatch[5]);
+        const lineTotal = parseNum(priceTailMatch[6]);
+
+        const inlineHsn = itemName.match(/\(?\bHSN\s*[:.-]?\s*(\d{4,8})\)?/i);
+        if (inlineHsn?.[1]) {
+          hsnSac = hsnSac || inlineHsn[1];
+          itemName = itemName.replace(inlineHsn[0], '').trim();
         }
-        if (unitPrice > 0 && Math.abs(qty * unitPrice - lineTotal) > 0.5) {
-          const ratio = lineTotal / unitPrice;
-          if (Math.abs(ratio - Math.round(ratio)) < 0.02 && Math.round(ratio) >= 1) {
-            qty = Math.round(ratio);
+
+        if (itemName.length >= 2 && /[A-Za-z\u0900-\u097F]/.test(itemName) && lineTotal > 0) {
+          if (unitPrice > lineTotal && quantity >= 1) {
+            const expectedRate = Number((lineTotal / quantity).toFixed(2));
+            if (expectedRate > 0) unitPrice = expectedRate;
           }
+          if (unitPrice > 0 && lineTotal >= unitPrice) {
+            const ratio = lineTotal / unitPrice;
+            if (quantity <= 0 || Math.abs(quantity * unitPrice - lineTotal) > 0.5) {
+              if (Math.abs(ratio - Math.round(ratio)) < 0.02 && Math.round(ratio) >= 1 && Math.round(ratio) <= 1000) {
+                quantity = Math.round(ratio);
+              }
+            }
+          }
+          if (quantity <= 0) quantity = 1;
+          if (unitPrice <= 0) unitPrice = Number((lineTotal / quantity).toFixed(2));
+
+          const itemIdx = billItems.length;
+          billItems.push({
+            id: `item-${Date.now()}-${itemIdx}`,
+            itemName,
+            hsnSac,
+            quantity,
+            unit: 'PCS',
+            unitPrice,
+            discount: 0,
+            taxableValue: lineTotal,
+            gstRate: 0,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            igstAmount: 0,
+            lineTotal,
+            extraColumns: {},
+          });
+          matchedSnippets[`items[${itemIdx}]`] = line;
+          continue;
         }
-        const itemIdx = billItems.length;
-        billItems.push({
-          id: `item-${Date.now()}-${itemIdx}`,
-          itemName: nameCandidate,
-          hsnSac: '',
-          quantity: qty,
-          unit: 'PCS',
-          unitPrice,
-          discount: 0,
-          taxableValue: lineTotal,
-          gstRate: 0,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          lineTotal,
-          extraColumns: {},
-        });
-        matchedSnippets[`items[${itemIdx}]`] = line;
+      }
+
+      const cols = line
+        .split(/\s*\|\s*|\s{2,}/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      if (cols.length >= 2) {
+        const numericCols = cols
+          .slice(1)
+          .map((c) => parseNum(c))
+          .filter((n) => n > 0);
+        const nameCandidate = cols[0].replace(/^\d+[.)\s-]+/, '').trim();
+        if (nameCandidate.length >= 2 && /[A-Za-z\u0900-\u097F]/.test(nameCandidate) && numericCols.length >= 1) {
+          const lineTotal = numericCols[numericCols.length - 1];
+          let qty = numericCols.length >= 2 && numericCols[0] < 1000 ? numericCols[0] : 1;
+          let unitPrice =
+            numericCols.length >= 3
+              ? numericCols[numericCols.length - 2]
+              : Number((lineTotal / (qty || 1)).toFixed(2));
+          if (unitPrice > lineTotal && qty >= 1) {
+            unitPrice = Number((lineTotal / qty).toFixed(2));
+          }
+          if (unitPrice > 0 && Math.abs(qty * unitPrice - lineTotal) > 0.5) {
+            const ratio = lineTotal / unitPrice;
+            if (Math.abs(ratio - Math.round(ratio)) < 0.02 && Math.round(ratio) >= 1) {
+              qty = Math.round(ratio);
+            }
+          }
+          const itemIdx = billItems.length;
+          billItems.push({
+            id: `item-${Date.now()}-${itemIdx}`,
+            itemName: nameCandidate,
+            hsnSac: '',
+            quantity: qty,
+            unit: 'PCS',
+            unitPrice,
+            discount: 0,
+            taxableValue: lineTotal,
+            gstRate: 0,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            igstAmount: 0,
+            lineTotal,
+            extraColumns: {},
+          });
+          matchedSnippets[`items[${itemIdx}]`] = line;
+        }
       }
     }
   }
@@ -1457,5 +1497,10 @@ export function decodeFieldEvidenceFromWire(raw: unknown): FieldEvidenceMap | un
  */
 export function stripFieldEvidenceForAccountingExport(bill: NoSQLBillRecord): Omit<NoSQLBillRecord, 'fieldEvidence'> {
   const { fieldEvidence: _omitted, ...cleanBill } = bill;
-  return cleanBill;
+  return {
+    ...cleanBill,
+    items: Array.isArray(cleanBill.items)
+      ? cleanBill.items.map(stripInternalLineItemMetaForExport)
+      : [],
+  };
 }
