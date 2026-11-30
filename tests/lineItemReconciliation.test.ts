@@ -5,6 +5,7 @@ import type { NoSQLBillItem, NoSQLBillRecord } from '../src/App';
 import { DEFAULT_CLIENT_ID, DEFAULT_TALLY_SETTINGS } from '../src/caWorkspaceTypes';
 import {
   buildFirestoreBillRecordPayload,
+  filterBillsByClientWorkspace,
   mergeBillExtendedFieldsForDuplicate,
   parseFirestoreBillDocument,
 } from '../src/extendedInvoiceFields';
@@ -37,6 +38,8 @@ import {
   serializeItemsForFirestoreJson,
 } from '../src/lineItemReconciliation';
 import {
+  buildBusyExcelRows,
+  exportZohoBooksCsv,
   formatBusyDateDDMMYYYY,
   generateTallyPrimeXml,
   validateBillsForTallyExport,
@@ -1638,3 +1641,436 @@ test('23. Tally XML, Busy, Excel, CSV, JSON, and SQL exports strip internal revi
   assert.ok(jsonOut.includes('"cessAmount": 1200') && !jsonOut.includes('fieldEvidence') && !jsonOut.includes('manualEditedFields'));
   assert.ok(sqlOut.includes('INV-EXP-100') && sqlOut.includes('CN-EXP-200') && sqlOut.includes('-1,'));
 });
+
+// ============================================================================
+// SCENARIO 24: After-tax discount & configuredTolerance boundary checks
+// ============================================================================
+test('24. After-tax discount and explicit configuredTolerance boundaries reconcile deterministically', () => {
+  const afterTaxItems: NoSQLBillItem[] = [
+    {
+      id: 'after-tax-1',
+      itemName: 'Precision CNC Milling Cutter',
+      hsnSac: '8207',
+      quantity: 2,
+      unit: 'NOS',
+      unitPrice: 1000,
+      grossAmount: 2000,
+      discount: 100, // post-tax cash rebate deducted AFTER 18% GST
+      taxableValue: 2000,
+      gstRate: 18,
+      cgstAmount: 180,
+      sgstAmount: 180,
+      igstAmount: 0,
+      cessAmount: 0,
+      lineTotal: 2260, // 2000 + 360 - 100
+      taxMode: 'exclusive',
+      discountBasis: 'after_tax',
+      extraColumns: {},
+    },
+  ];
+
+  const afterTaxReport = reconcileInvoiceLineItems({
+    items: afterTaxItems,
+    subtotal: 2000,
+    cgstAmount: 180,
+    sgstAmount: 180,
+    igstAmount: 0,
+    taxAmount: 360,
+    discountAmount: 100,
+    grandTotal: 2260,
+    sellerGstin: SYNTH_SELLER_MH,
+    buyerGstin: SYNTH_BUYER_MH,
+    taxMode: 'exclusive',
+    discountBasis: 'after_tax',
+  });
+
+  assert.equal(afterTaxReport.mismatchCount, 0);
+  assert.equal(afterTaxReport.needsReview, false);
+  assert.equal(afterTaxReport.rowResults[0].derived.taxableValue, 2000);
+  assert.equal(afterTaxReport.rowResults[0].derived.expectedLineTotal, 2260);
+  assert.equal(afterTaxReport.sums.expectedInvoiceGrandTotal, 2260);
+
+  // Configured tolerance boundary: ₹0.40 variance passes at configuredTolerance=0.50, fails at strict 0.01 & fails ₹0.60
+  const withinConfigured = reconcileInvoiceLineItems({
+    items: afterTaxItems,
+    subtotal: 2000,
+    cgstAmount: 180,
+    sgstAmount: 180,
+    igstAmount: 0,
+    taxAmount: 360,
+    discountAmount: 100,
+    grandTotal: 2260.4,
+    sellerGstin: SYNTH_SELLER_MH,
+    buyerGstin: SYNTH_BUYER_MH,
+    taxMode: 'exclusive',
+    discountBasis: 'after_tax',
+    configuredTolerance: 0.5,
+  });
+  assert.equal(withinConfigured.toleranceSource, 'configured');
+  assert.equal(withinConfigured.toleranceUsed, 0.5);
+  assert.equal(withinConfigured.mismatchCount, 0);
+
+  const exceedsConfigured = reconcileInvoiceLineItems({
+    items: afterTaxItems,
+    subtotal: 2000,
+    cgstAmount: 180,
+    sgstAmount: 180,
+    igstAmount: 0,
+    taxAmount: 360,
+    discountAmount: 100,
+    grandTotal: 2260.6,
+    sellerGstin: SYNTH_SELLER_MH,
+    buyerGstin: SYNTH_BUYER_MH,
+    taxMode: 'exclusive',
+    discountBasis: 'after_tax',
+    configuredTolerance: 0.5,
+  });
+  assert.ok(exceedsConfigured.mismatchCount >= 1);
+  assert.equal(exceedsConfigured.needsReview, true);
+});
+
+// ============================================================================
+// SCENARIO 25: Credit Note & Cess TallyPrime XML accounting balance verification
+// ============================================================================
+test('25. TallyPrime XML emits balanced Credit Note vouchers (Dr==Cr) and handles Cess ledgers accurately', () => {
+  const creditNote = makeBillRecord({
+    id: 'TALLY-CN-001',
+    voucherType: 'Credit Note',
+    invoiceNumber: 'CN-2026-099',
+    subtotal: -2000,
+    cgstAmount: -180,
+    sgstAmount: -180,
+    igstAmount: 0,
+    taxAmount: -360,
+    discountAmount: 0,
+    otherCharges: 0,
+    roundOff: 0,
+    grandTotal: -2360,
+    items: [
+      {
+        id: 'tcn-1',
+        itemName: 'Returned Servo Controller',
+        hsnSac: '8537',
+        quantity: -2,
+        unit: 'NOS',
+        unitPrice: 1000,
+        grossAmount: -2000,
+        discount: 0,
+        taxableValue: -2000,
+        gstRate: 18,
+        cgstAmount: -180,
+        sgstAmount: -180,
+        igstAmount: 0,
+        cessAmount: 0,
+        lineTotal: -2360,
+        taxMode: 'exclusive',
+        discountBasis: 'before_tax',
+        extraColumns: {},
+      },
+    ],
+  });
+
+  // Cess bill where header taxAmount only holds CGST+SGST (2800) while line items carry Cess (1200)
+  const cessSeparateBill = makeBillRecord({
+    id: 'TALLY-CESS-001',
+    invoiceNumber: 'INV-CESS-77',
+    subtotal: 10000,
+    cgstAmount: 1400,
+    sgstAmount: 1400,
+    igstAmount: 0,
+    taxAmount: 2800,
+    discountAmount: 0,
+    grandTotal: 14000,
+    items: [
+      {
+        id: 'tcess-1',
+        itemName: 'Aerated Beverage Crate',
+        hsnSac: '2202',
+        quantity: 10,
+        unit: 'BOX',
+        unitPrice: 1000,
+        grossAmount: 10000,
+        discount: 0,
+        taxableValue: 10000,
+        gstRate: 28,
+        cgstAmount: 1400,
+        sgstAmount: 1400,
+        igstAmount: 0,
+        cessAmount: 1200,
+        lineTotal: 14000,
+        extraColumns: {},
+      },
+    ],
+  });
+
+  const validation = validateBillsForTallyExport([creditNote, cessSeparateBill], DEFAULT_TALLY_SETTINGS);
+  assert.equal(validation.blockedIssues.length, 0, `Unexpected Tally validation blocks: ${JSON.stringify(validation.blockedIssues)}`);
+
+  const cnXml = generateTallyPrimeXml([creditNote], DEFAULT_TALLY_SETTINGS);
+  assert.ok(cnXml.includes('VCHTYPE="Credit Note"'), 'Credit Note must use VCHTYPE="Credit Note"');
+  assert.ok(cnXml.includes('<VOUCHERTYPENAME>Credit Note</VOUCHERTYPENAME>'));
+  assert.ok(cnXml.includes('<LEDGERNAME>Purchase Account</LEDGERNAME>'));
+  assert.ok(cnXml.includes('<AMOUNT>2000.00</AMOUNT>'), 'Credit Note must credit Purchase Account by 2000.00');
+  assert.ok(cnXml.includes('<LEDGERNAME>Input CGST</LEDGERNAME>'));
+  assert.ok(cnXml.includes('<LEDGERNAME>Input SGST</LEDGERNAME>'));
+  assert.ok(cnXml.includes('<AMOUNT>180.00</AMOUNT>'), 'Credit Note must reverse CGST/SGST by 180.00');
+  assert.ok(!cnXml.includes('<LEDGERNAME>Round Off</LEDGERNAME>\r\n              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>\r\n              <ISPARTYLEDGER>No</ISPARTYLEDGER>\r\n              <AMOUNT>2000.00</AMOUNT>'));
+
+  // Parse all top-level ledger entry AMOUNTs (excluding BILLALLOCATIONS.LIST) and assert strict Dr == Cr (sum === 0)
+  const voucherBlock = cnXml.match(/<VOUCHER[\s\S]*?<\/VOUCHER>/)?.[0] || '';
+  const withoutBillAlloc = voucherBlock.replace(/<BILLALLOCATIONS\.LIST>[\s\S]*?<\/BILLALLOCATIONS\.LIST>/g, '');
+  const amounts = Array.from(withoutBillAlloc.matchAll(/<AMOUNT>([+-]?\d+(?:\.\d+)?)<\/AMOUNT>/g)).map((m) =>
+    Number(m[1])
+  );
+  assert.ok(amounts.length >= 4, `Expected >=4 ledger entries in Credit Note voucher, got ${amounts.length}`);
+  assert.equal(decSum(amounts, 2), 0, `Tally voucher debits and credits must sum to 0.00, got ${decSum(amounts, 2)}`);
+
+  // Auto-create Cess ledger when Cess bills are exported
+  const cessXml = generateTallyPrimeXml([cessSeparateBill], DEFAULT_TALLY_SETTINGS);
+  assert.ok(cessXml.includes('<LEDGER NAME="Input GST Cess" ACTION="Create">'));
+  const cessVoucherBlock = cessXml.match(/<VOUCHER[\s\S]*?<\/VOUCHER>/)?.[0] || '';
+  const cessAmounts = Array.from(
+    cessVoucherBlock
+      .replace(/<BILLALLOCATIONS\.LIST>[\s\S]*?<\/BILLALLOCATIONS\.LIST>/g, '')
+      .matchAll(/<AMOUNT>([+-]?\d+(?:\.\d+)?)<\/AMOUNT>/g)
+  ).map((m) => Number(m[1]));
+  assert.equal(decSum(cessAmounts, 2), 0, 'Cess Purchase voucher debits and credits must sum to 0.00');
+});
+
+// ============================================================================
+// SCENARIO 26: Busy Excel & Zoho CSV multi-rate (0% + 18% + Cess + Round-Off) & Credit Note
+// ============================================================================
+test('26. Busy Excel and Zoho Books CSV preserve 0% exempt rows, Cess, Round-Off, and negative IGST Credit Notes', () => {
+  const mixedBill = makeBillRecord({
+    id: 'BUSY-MIX-1',
+    invoiceNumber: 'INV-MIX-55',
+    subtotal: 3000,
+    cgstAmount: 90,
+    sgstAmount: 90,
+    igstAmount: 0,
+    taxAmount: 300, // 180 GST + 120 Cess
+    roundOff: 0.05,
+    grandTotal: 3300.05,
+    items: [
+      {
+        id: 'bm-1',
+        itemName: 'Exempt Fresh Produce',
+        hsnSac: '0701',
+        quantity: 10,
+        unit: 'KG',
+        unitPrice: 200,
+        grossAmount: 2000,
+        discount: 0,
+        taxableValue: 2000,
+        gstRate: 0,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        igstAmount: 0,
+        cessAmount: 0,
+        lineTotal: 2000,
+        extraColumns: {},
+      },
+      {
+        id: 'bm-2',
+        itemName: 'Taxable Beverage Crate',
+        hsnSac: '2202',
+        quantity: 1,
+        unit: 'BOX',
+        unitPrice: 1000,
+        grossAmount: 1000,
+        discount: 0,
+        taxableValue: 1000,
+        gstRate: 18,
+        cgstAmount: 90,
+        sgstAmount: 90,
+        igstAmount: 0,
+        cessAmount: 120,
+        lineTotal: 1300,
+        extraColumns: {},
+      },
+    ],
+  });
+
+  const igstCreditNote = makeBillRecord({
+    id: 'BUSY-CN-IGST',
+    voucherType: 'Credit Note',
+    invoiceNumber: 'CN-IGST-09',
+    buyerGstin: SYNTH_BUYER_KA,
+    subtotal: -1000,
+    cgstAmount: 0,
+    sgstAmount: 0,
+    igstAmount: -180,
+    taxAmount: -180,
+    grandTotal: -1180,
+    items: [
+      {
+        id: 'bcn-1',
+        itemName: 'Returned Inter-State Switch',
+        hsnSac: '8517',
+        quantity: -1,
+        unit: 'NOS',
+        unitPrice: 1000,
+        grossAmount: -1000,
+        discount: 0,
+        taxableValue: -1000,
+        gstRate: 18,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        igstAmount: -180,
+        cessAmount: 0,
+        lineTotal: -1180,
+        extraColumns: {},
+      },
+    ],
+  });
+
+  const busyRows = buildBusyExcelRows([mixedBill, igstCreditNote]);
+  const wbOut = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wbOut, XLSX.utils.json_to_sheet(busyRows), 'Busy_Purchase_Vouchers');
+  const buf = XLSX.write(wbOut, { type: 'buffer', bookType: 'xlsx' });
+  const wb = XLSX.read(buf, { type: 'buffer' });
+  const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets['Busy_Purchase_Vouchers']);
+  assert.equal(rows.length, 3);
+
+  // Row 0: Exempt row MUST stay 0 CGST/SGST (never overwritten with bill-level 90!)
+  assert.equal(rows[0]['Item Name'], 'Exempt Fresh Produce');
+  assert.equal(rows[0]['CGST Amt'], 0);
+  assert.equal(rows[0]['SGST Amt'], 0);
+  assert.equal(rows[0]['Cess Amt'], 0);
+  assert.equal(rows[0]['Round Off'], 0.05);
+
+  // Row 1: Taxable + Cess row
+  assert.equal(rows[1]['CGST Amt'], 90);
+  assert.equal(rows[1]['SGST Amt'], 90);
+  assert.equal(rows[1]['Cess Amt'], 120);
+
+  // Row 2: Negative IGST Credit Note
+  assert.equal(rows[2]['Vch Type'], 'Credit Note');
+  assert.equal(rows[2]['Purc Type'], 'I/GST-18%');
+  assert.equal(rows[2]['Qty'], -1);
+  assert.equal(rows[2]['Taxable Amount'], -1000);
+  assert.equal(rows[2]['IGST Amt'], -180);
+  assert.equal(rows[2]['Total Bill Amt'], -1180);
+
+  // Also verify Zoho Books CSV classifies negative IGST Credit Note as IGST18 (not GST18)
+  let capturedZohoCsv = '';
+  const origBlob = globalThis.Blob;
+  const origUrl = globalThis.URL;
+  const origDoc = (globalThis as any).document;
+  try {
+    (globalThis as any).Blob = class MockBlob {
+      constructor(parts: unknown[]) {
+        capturedZohoCsv = parts.map((p) => String(p)).join('');
+      }
+    };
+    (globalThis as any).URL = { ...origUrl, createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} };
+    (globalThis as any).document = { createElement: () => ({ href: '', download: '', click() {} }) };
+    exportZohoBooksCsv([igstCreditNote], 'zoho_test.csv');
+  } finally {
+    globalThis.Blob = origBlob;
+    globalThis.URL = origUrl;
+    (globalThis as any).document = origDoc;
+  }
+  assert.ok(capturedZohoCsv.includes('IGST18'), 'Negative IGST Credit Note must map to IGST18 in Zoho CSV');
+  assert.ok(capturedZohoCsv.includes('-180.00') && capturedZohoCsv.includes('-1180.00'));
+});
+
+// ============================================================================
+// SCENARIO 27: Strict firestore.rules 27-key validator, workspace isolation & hydration
+// ============================================================================
+test('27. Firestore 27-key rules contract, workspace isolation, and real-time hydration preserve edits & Credit Notes', () => {
+  const ALLOWED_27_KEYS = [
+    'id', 'ownerId', 'clientId', 'approvalStatus', 'fileName', 'shopName',
+    'sellerGstin', 'buyerName', 'buyerGstin', 'invoiceNumber', 'billDate',
+    'placeOfSupply', 'voucherType', 'paymentMode', 'subtotal', 'cgstAmount',
+    'sgstAmount', 'igstAmount', 'taxAmount', 'discountAmount', 'grandTotal',
+    'confidence', 'rawText', 'createdAt', 'extraHeaderFieldsJson', 'itemsJson',
+    'syncedAt',
+  ].sort();
+
+  // Mirror exact predicates from unmodified firestore.rules -> isValidClientBill()
+  const assertMatchesFirestoreRules = (uid: string, clientId: string, payload: Record<string, unknown>) => {
+    assert.deepEqual(Object.keys(payload).sort(), ALLOWED_27_KEYS);
+    assert.equal(payload.ownerId, uid);
+    assert.equal(payload.clientId, clientId);
+    assert.ok(['draft', 'pending_review', 'approved', 'rejected'].includes(String(payload.approvalStatus)));
+    for (const moneyKey of ['subtotal', 'cgstAmount', 'sgstAmount', 'igstAmount', 'taxAmount', 'discountAmount', 'grandTotal']) {
+      const n = payload[moneyKey];
+      assert.equal(typeof n, 'number');
+      assert.ok((n as number) >= 0 && (n as number) <= 10000000000, `${moneyKey} violates isValidCurrency`);
+    }
+    assert.ok(typeof payload.confidence === 'number' && payload.confidence >= 0 && payload.confidence <= 100);
+    assert.ok(typeof payload.rawText === 'string' && payload.rawText.length <= 50000);
+    assert.ok(typeof payload.extraHeaderFieldsJson === 'string' && payload.extraHeaderFieldsJson.length >= 2 && payload.extraHeaderFieldsJson.length <= 10000);
+    assert.ok(typeof payload.itemsJson === 'string' && payload.itemsJson.length >= 2 && payload.itemsJson.length <= 100000);
+  };
+
+  const billClientA = makeBillRecord({
+    id: 'WS-A-CN-1',
+    clientId: 'client-alpha',
+    voucherType: 'Credit Note',
+    subtotal: -1500,
+    cgstAmount: -135,
+    sgstAmount: -135,
+    taxAmount: -270,
+    grandTotal: -1770,
+    roundOff: -0.02,
+    otherCharges: 0,
+    items: [
+      {
+        id: 'ws-it-1',
+        itemName: 'Manually Corrected Credit Note Item',
+        hsnSac: '8471',
+        quantity: -3,
+        unit: 'PCS',
+        unitPrice: 500,
+        grossAmount: -1500,
+        discount: 0,
+        discountPercent: 0,
+        taxableValue: -1500,
+        gstRate: 18,
+        cgstAmount: -135,
+        sgstAmount: -135,
+        igstAmount: 0,
+        cessAmount: 0,
+        lineTotal: -1770,
+        taxMode: 'exclusive',
+        discountBasis: 'before_tax',
+        manualEditedFields: ['itemName', 'quantity'],
+        approvedByReviewer: true,
+        extraColumns: {},
+      },
+    ],
+  });
+
+  const billClientB = makeBillRecord({
+    id: 'WS-B-INV-1',
+    clientId: 'client-beta',
+    invoiceNumber: 'BETA-001',
+  });
+
+  const builtA = buildFirestoreBillRecordPayload('uid-ca-1', 'client-alpha', billClientA, 'SERVER_TIMESTAMP');
+  const builtB = buildFirestoreBillRecordPayload('uid-ca-1', 'client-beta', billClientB, 'SERVER_TIMESTAMP');
+
+  assertMatchesFirestoreRules('uid-ca-1', 'client-alpha', builtA.payload as unknown as Record<string, unknown>);
+  assertMatchesFirestoreRules('uid-ca-1', 'client-beta', builtB.payload as unknown as Record<string, unknown>);
+
+  // Simulate Firestore real-time listener snapshot hydration
+  const hydratedA = parseFirestoreBillDocument(builtA.billId, builtA.payload as unknown as Record<string, unknown>);
+  const hydratedB = parseFirestoreBillDocument(builtB.billId, builtB.payload as unknown as Record<string, unknown>);
+
+  assert.equal(hydratedA.grandTotal, -1770);
+  assert.equal(hydratedA.items[0].quantity, -3);
+  assert.equal(hydratedA.items[0].approvedByReviewer, true);
+  assert.deepEqual(hydratedA.items[0].manualEditedFields, ['itemName', 'quantity']);
+  assert.equal(hydratedA.roundOff, -0.02);
+
+  // Strict client workspace isolation check
+  const alphaWorkspaceBills = filterBillsByClientWorkspace([hydratedA, hydratedB], 'client-alpha');
+  const betaWorkspaceBills = filterBillsByClientWorkspace([hydratedA, hydratedB], 'client-beta');
+  assert.equal(alphaWorkspaceBills.length, 1);
+  assert.equal(alphaWorkspaceBills[0].id, 'WS-A-CN-1');
+  assert.equal(betaWorkspaceBills.length, 1);
+  assert.equal(betaWorkspaceBills[0].id, 'WS-B-INV-1');
+});
+

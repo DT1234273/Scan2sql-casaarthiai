@@ -2554,20 +2554,37 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     [billItems]
   );
 
-  const calculatedGrandTotal = useMemo(
-    () =>
-      decSub(
-        decSum([
-          calculatedSubtotal,
-          Number(taxAmount || 0),
-          lineCessTotal,
-          typeof otherCharges === 'number' && Number.isFinite(otherCharges) ? otherCharges : 0,
-          typeof roundOff === 'number' && Number.isFinite(roundOff) ? roundOff : 0,
-        ]),
-        Number(discountAmount || 0)
-      ),
-    [calculatedSubtotal, taxAmount, lineCessTotal, otherCharges, roundOff, discountAmount]
-  );
+  const calculatedGrandTotal = useMemo(() => {
+    const rawTax = Number(taxAmount || 0);
+    const gstPartsWithoutCess = decSum([cgstAmount, sgstAmount, igstAmount]);
+    const gstPartsWithCess = decSum([cgstAmount, sgstAmount, igstAmount, lineCessTotal]);
+    const cessToAdd =
+      lineCessTotal !== 0 &&
+      Math.abs(decSub(gstPartsWithCess, rawTax)) > 0.01 &&
+      (rawTax === 0 || Math.abs(decSub(gstPartsWithoutCess, rawTax)) <= 0.02)
+        ? lineCessTotal
+        : 0;
+    return decSub(
+      decSum([
+        calculatedSubtotal,
+        rawTax,
+        cessToAdd,
+        typeof otherCharges === 'number' && Number.isFinite(otherCharges) ? otherCharges : 0,
+        typeof roundOff === 'number' && Number.isFinite(roundOff) ? roundOff : 0,
+      ]),
+      Number(discountAmount || 0)
+    );
+  }, [
+    calculatedSubtotal,
+    cgstAmount,
+    sgstAmount,
+    igstAmount,
+    taxAmount,
+    lineCessTotal,
+    otherCharges,
+    roundOff,
+    discountAmount,
+  ]);
 
   const effectiveSaveSubtotal = extractedSubtotal !== null ? extractedSubtotal : calculatedSubtotal;
   const effectiveSaveGrandTotal = extractedGrandTotal !== null ? extractedGrandTotal : calculatedGrandTotal;

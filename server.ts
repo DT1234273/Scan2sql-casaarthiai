@@ -518,11 +518,13 @@ async function startServer() {
   // ---------------------------------------------------------------------------
   // 3. Public API v1: Key Hash Registration & POST /api/v1/extract (Part 6)
   // ---------------------------------------------------------------------------
-  const BUILTIN_DEFAULT_API_KEY = 'ls_live_ledgersutra_builtin_key';
-  const BUILTIN_DEFAULT_KEY_HASH = crypto
-    .createHash('sha256')
-    .update(BUILTIN_DEFAULT_API_KEY, 'utf8')
-    .digest('hex');
+  const BUILTIN_DEFAULT_API_KEY = (process.env.PUBLIC_API_SANDBOX_KEY || '').trim();
+  const BUILTIN_DEFAULT_KEY_HASH = BUILTIN_DEFAULT_API_KEY
+    ? crypto
+        .createHash('sha256')
+        .update(BUILTIN_DEFAULT_API_KEY, 'utf8')
+        .digest('hex')
+    : '';
 
   app.post('/api/v1/keys/register', (req, res) => {
     const { keyHash, keyPrefix, name, uid, action } = (req.body || {}) as {
@@ -568,7 +570,7 @@ async function startServer() {
   });
 
   app.post('/api/v1/extract', async (req, res) => {
-    // 1. Authenticate API Key via SHA-256 hash comparison (also accepts built-in default key)
+    // 1. Authenticate API Key via SHA-256 hash comparison (or optional env-configured sandbox key)
     const authHeader = String(req.headers.authorization || '');
     const headerApiKey = String(req.headers['x-api-key'] || '');
     const rawKey = (
@@ -577,20 +579,22 @@ async function startServer() {
         : headerApiKey.trim()
     ) || BUILTIN_DEFAULT_API_KEY;
 
-    const incomingHash = crypto.createHash('sha256').update(rawKey, 'utf8').digest('hex');
+    const incomingHash = rawKey
+      ? crypto.createHash('sha256').update(rawKey, 'utf8').digest('hex')
+      : '';
     const store = readNoSQLStore();
     const matchedKey =
-      incomingHash === BUILTIN_DEFAULT_KEY_HASH
+      Boolean(BUILTIN_DEFAULT_KEY_HASH && incomingHash === BUILTIN_DEFAULT_KEY_HASH)
         ? {
             keyHash: BUILTIN_DEFAULT_KEY_HASH,
             keyPrefix: 'ls_live_',
-            name: 'Built-in Default Key',
+            name: 'Env Sandbox Key',
             uid: 'system',
             status: 'active' as const,
             createdAt: new Date().toISOString(),
           }
         : (store.apiKeyHashes || []).find(
-            (k) => k.keyHash === incomingHash && k.status === 'active'
+            (k) => Boolean(incomingHash) && k.keyHash === incomingHash && k.status === 'active'
           );
 
     if (!matchedKey) {

@@ -94,7 +94,14 @@ export function validateBillsForTallyExport(
     const sgst = Number(bill.sgstAmount) || 0;
     const igst = Number(bill.igstAmount) || 0;
     const cess = decSum((bill.items || []).map((i) => i.cessAmount ?? 0));
-    const totalTax = Number(bill.taxAmount) || decSum([cgst, sgst, igst, cess]);
+    const gstWithoutCess = decSum([cgst, sgst, igst]);
+    const rawTax = Number(bill.taxAmount) || 0;
+    const totalTax =
+      rawTax !== 0
+        ? cess !== 0 && decDiff(rawTax, gstWithoutCess, 2) <= 0.02
+          ? decSum([rawTax, cess])
+          : rawTax
+        : decSum([cgst, sgst, igst, cess]);
     const disc = Number(bill.discountAmount) || 0;
     const rawOtherCharges =
       bill.otherCharges !== undefined ? bill.otherCharges : bill.extraHeaderFields?.otherCharges;
@@ -191,11 +198,15 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
     }
 
     // Standard Purchase & Tax Ledgers
+    const hasAnyCess = bills.some((b) =>
+      (b.items || []).some((i) => Math.abs(Number(i.cessAmount) || 0) > 0)
+    );
     const systemLedgers: Array<{ name: string; parent: string }> = [
       { name: purchaseLedger, parent: 'Purchase Accounts' },
       { name: cgstLedger, parent: 'Duties & Taxes' },
       { name: sgstLedger, parent: 'Duties & Taxes' },
       { name: igstLedger, parent: 'Duties & Taxes' },
+      ...(hasAnyCess ? [{ name: 'Input GST Cess', parent: 'Duties & Taxes' }] : []),
       { name: roundOffLedger, parent: 'Indirect Expenses' },
       { name: otherChargesLedger, parent: 'Indirect Expenses' },
     ];
@@ -249,8 +260,8 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
     const cess = decSum((bill.items || []).map((i) => i.cessAmount ?? 0));
     const rawTax = roundDecimal(Number(bill.taxAmount) || 0, 2);
 
-    // If only total tax was populated without split, split into CGST + SGST equally
-    if (cgst === 0 && sgst === 0 && igst === 0 && rawTax > 0) {
+    // If only total tax was populated without split, split into CGST + SGST equally (preserving sign)
+    if (cgst === 0 && sgst === 0 && igst === 0 && Math.abs(rawTax) > 0) {
       cgst = roundDecimal(rawTax / 2, 2);
       sgst = decSub(rawTax, cgst, 2);
     }
@@ -261,25 +272,55 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
     const discount = roundDecimal(Number(bill.discountAmount) || 0, 2);
     const grandTotal = roundDecimal(Number(bill.grandTotal) || 0, 2);
 
-    const netTaxableDebit = roundDecimal(Math.max(0, decSub(subtotal, discount, 2)), 2);
-    const sumDebitsBeforeRound = decSum([netTaxableDebit, cgst, sgst, igst, cess, otherCharges], 2);
-    // Round-off = grandTotal - sumDebitsBeforeRound
-    // If positive, we need an extra DEBIT of roundOff so total Debits == Party Credit (grandTotal)
-    // If negative, we need a CREDIT of |roundOff|
-    const computedRoundOff = decSub(grandTotal, sumDebitsBeforeRound, 2);
+    const isCreditNote = /credit\s*note/i.test(bill.voucherType || '') || grandTotal < 0;
+    const billVchType = isCreditNote
+      ? 'Credit Note'
+      : /debit\s*note/i.test(bill.voucherType || '')
+      ? 'Debit Note'
+      : vchType;
 
     const itemSummary =
       bill.items && bill.items.length > 0
         ? bill.items.map((i) => `${i.itemName} (${i.quantity} ${i.unit || 'NOS'})`).join(', ')
+        : isCreditNote
+        ? 'Credit Note'
         : 'Purchase Bill';
-    const narration = `Being purchase recorded against Invoice No. ${invoiceNo} dtd ${bill.billDate} from ${partyName}. Items: ${itemSummary.slice(0, 220)}`;
+    const narration = isCreditNote
+      ? `Being credit note recorded against Ref No. ${invoiceNo} dtd ${bill.billDate} from ${partyName}. Items: ${itemSummary.slice(0, 220)}`
+      : `Being purchase recorded against Invoice No. ${invoiceNo} dtd ${bill.billDate} from ${partyName}. Items: ${itemSummary.slice(0, 220)}`;
+
+    // Tally sign convention:
+    // - Regular Purchase: Party CREDIT (+), Purchase & Taxes DEBIT (-)
+    // - Credit Note reversal: Party DEBIT (-), Purchase & Taxes CREDIT (+)
+    const partyIsDebit = isCreditNote;
+    const taxIsDebit = !isCreditNote;
+    const absGrand = roundDecimal(Math.abs(grandTotal), 2);
+    const absNetTaxable = roundDecimal(
+      Math.max(0, decSub(Math.abs(subtotal), Math.abs(discount), 2)),
+      2
+    );
+    const absCgst = roundDecimal(Math.abs(cgst), 2);
+    const absSgst = roundDecimal(Math.abs(sgst), 2);
+    const absIgst = roundDecimal(Math.abs(igst), 2);
+    const absCess = roundDecimal(Math.abs(cess), 2);
+    const absOther = roundDecimal(Math.abs(otherCharges), 2);
+
+    const sumCounterBeforeRound = decSum(
+      [absNetTaxable, absCgst, absSgst, absIgst, absCess, absOther],
+      2
+    );
+    // Difference needed on counter-side (DEBIT for Purchase, CREDIT for Credit Note) so sum(all amounts) === 0
+    const computedRoundOff = decSub(absGrand, sumCounterBeforeRound, 2);
+
+    const formatTallyEntryAmount = (amt: number, isDebit: boolean): string =>
+      isDebit ? `-${Math.abs(amt).toFixed(2)}` : Math.abs(amt).toFixed(2);
 
     xmlLines.push(
       '        <TALLYMESSAGE xmlns:UDF="TallyUDF">',
-      `          <VOUCHER VCHTYPE="${escapeXml(vchType)}" ACTION="Create" OBJVIEW="Accounting Voucher View">`,
+      `          <VOUCHER VCHTYPE="${escapeXml(billVchType)}" ACTION="Create" OBJVIEW="Accounting Voucher View">`,
       `            <DATE>${tallyDate}</DATE>`,
       `            <EFFECTIVEDATE>${tallyDate}</EFFECTIVEDATE>`,
-      `            <VOUCHERTYPENAME>${escapeXml(vchType)}</VOUCHERTYPENAME>`,
+      `            <VOUCHERTYPENAME>${escapeXml(billVchType)}</VOUCHERTYPENAME>`,
       `            <VOUCHERNUMBER>${escapeXml(invoiceNo)}</VOUCHERNUMBER>`,
       `            <REFERENCE>${escapeXml(invoiceNo)}</REFERENCE>`,
       `            <REFERENCEDATE>${tallyDate}</REFERENCEDATE>`,
@@ -292,91 +333,91 @@ export function generateTallyPrimeXml(bills: NoSQLBillRecord[], settings: TallyS
       '            <ISINVOICE>No</ISINVOICE>',
       '            <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>',
       '',
-      '            <!-- 1. Party Ledger Entry (CREDIT: ISDEEMEDPOSITIVE=No, Positive Amount) -->',
+      `            <!-- 1. Party Ledger Entry (${partyIsDebit ? 'DEBIT: ISDEEMEDPOSITIVE=Yes, Negative Amount' : 'CREDIT: ISDEEMEDPOSITIVE=No, Positive Amount'}) -->`,
       '            <ALLLEDGERENTRIES.LIST>',
       `              <LEDGERNAME>${escapeXml(partyName)}</LEDGERNAME>`,
-      '              <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>',
+      `              <ISDEEMEDPOSITIVE>${partyIsDebit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`,
       '              <ISPARTYLEDGER>Yes</ISPARTYLEDGER>',
-      `              <AMOUNT>${grandTotal.toFixed(2)}</AMOUNT>`,
+      `              <AMOUNT>${formatTallyEntryAmount(absGrand, partyIsDebit)}</AMOUNT>`,
       '              <BILLALLOCATIONS.LIST>',
       `                <NAME>${escapeXml(invoiceNo)}</NAME>`,
       '                <BILLTYPE>New Ref</BILLTYPE>',
-      `                <AMOUNT>${grandTotal.toFixed(2)}</AMOUNT>`,
+      `                <AMOUNT>${formatTallyEntryAmount(absGrand, partyIsDebit)}</AMOUNT>`,
       '              </BILLALLOCATIONS.LIST>',
       '            </ALLLEDGERENTRIES.LIST>',
       '',
-      '            <!-- 2. Purchase Ledger Entry (DEBIT: ISDEEMEDPOSITIVE=Yes, Negative Amount) -->',
+      `            <!-- 2. Purchase Ledger Entry (${taxIsDebit ? 'DEBIT: ISDEEMEDPOSITIVE=Yes, Negative Amount' : 'CREDIT: ISDEEMEDPOSITIVE=No, Positive Amount'}) -->`,
       '            <ALLLEDGERENTRIES.LIST>',
       `              <LEDGERNAME>${escapeXml(purchaseLedger)}</LEDGERNAME>`,
-      '              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>',
+      `              <ISDEEMEDPOSITIVE>${taxIsDebit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`,
       '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
-      `              <AMOUNT>-${netTaxableDebit.toFixed(2)}</AMOUNT>`,
+      `              <AMOUNT>${formatTallyEntryAmount(absNetTaxable, taxIsDebit)}</AMOUNT>`,
       '            </ALLLEDGERENTRIES.LIST>'
     );
 
-    if (cgst > 0) {
+    if (absCgst > 0) {
       xmlLines.push(
         '            <ALLLEDGERENTRIES.LIST>',
         `              <LEDGERNAME>${escapeXml(cgstLedger)}</LEDGERNAME>`,
-        '              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>',
+        `              <ISDEEMEDPOSITIVE>${taxIsDebit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`,
         '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
-        `              <AMOUNT>-${cgst.toFixed(2)}</AMOUNT>`,
+        `              <AMOUNT>${formatTallyEntryAmount(absCgst, taxIsDebit)}</AMOUNT>`,
         '            </ALLLEDGERENTRIES.LIST>'
       );
     }
 
-    if (sgst > 0) {
+    if (absSgst > 0) {
       xmlLines.push(
         '            <ALLLEDGERENTRIES.LIST>',
         `              <LEDGERNAME>${escapeXml(sgstLedger)}</LEDGERNAME>`,
-        '              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>',
+        `              <ISDEEMEDPOSITIVE>${taxIsDebit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`,
         '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
-        `              <AMOUNT>-${sgst.toFixed(2)}</AMOUNT>`,
+        `              <AMOUNT>${formatTallyEntryAmount(absSgst, taxIsDebit)}</AMOUNT>`,
         '            </ALLLEDGERENTRIES.LIST>'
       );
     }
 
-    if (igst > 0) {
+    if (absIgst > 0) {
       xmlLines.push(
         '            <ALLLEDGERENTRIES.LIST>',
         `              <LEDGERNAME>${escapeXml(igstLedger)}</LEDGERNAME>`,
-        '              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>',
+        `              <ISDEEMEDPOSITIVE>${taxIsDebit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`,
         '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
-        `              <AMOUNT>-${igst.toFixed(2)}</AMOUNT>`,
+        `              <AMOUNT>${formatTallyEntryAmount(absIgst, taxIsDebit)}</AMOUNT>`,
         '            </ALLLEDGERENTRIES.LIST>'
       );
     }
 
-    if (cess > 0) {
+    if (absCess > 0) {
       xmlLines.push(
         '            <ALLLEDGERENTRIES.LIST>',
         '              <LEDGERNAME>Input GST Cess</LEDGERNAME>',
-        '              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>',
+        `              <ISDEEMEDPOSITIVE>${taxIsDebit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`,
         '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
-        `              <AMOUNT>-${cess.toFixed(2)}</AMOUNT>`,
+        `              <AMOUNT>${formatTallyEntryAmount(absCess, taxIsDebit)}</AMOUNT>`,
         '            </ALLLEDGERENTRIES.LIST>'
       );
     }
 
-    if (otherCharges > 0) {
+    if (absOther > 0) {
       xmlLines.push(
         '            <ALLLEDGERENTRIES.LIST>',
         `              <LEDGERNAME>${escapeXml(otherChargesLedger)}</LEDGERNAME>`,
-        '              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>',
+        `              <ISDEEMEDPOSITIVE>${taxIsDebit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`,
         '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
-        `              <AMOUNT>-${otherCharges.toFixed(2)}</AMOUNT>`,
+        `              <AMOUNT>${formatTallyEntryAmount(absOther, taxIsDebit)}</AMOUNT>`,
         '            </ALLLEDGERENTRIES.LIST>'
       );
     }
 
     if (Math.abs(computedRoundOff) >= 0.01) {
-      const isDebitRoundOff = computedRoundOff > 0;
+      const isDebitRoundOff = taxIsDebit ? computedRoundOff > 0 : computedRoundOff < 0;
       xmlLines.push(
         '            <ALLLEDGERENTRIES.LIST>',
         `              <LEDGERNAME>${escapeXml(roundOffLedger)}</LEDGERNAME>`,
         `              <ISDEEMEDPOSITIVE>${isDebitRoundOff ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE>`,
         '              <ISPARTYLEDGER>No</ISPARTYLEDGER>',
-        `              <AMOUNT>${isDebitRoundOff ? `-${Math.abs(computedRoundOff).toFixed(2)}` : Math.abs(computedRoundOff).toFixed(2)}</AMOUNT>`,
+        `              <AMOUNT>${formatTallyEntryAmount(Math.abs(computedRoundOff), isDebitRoundOff)}</AMOUNT>`,
         '            </ALLLEDGERENTRIES.LIST>'
       );
     }
@@ -508,9 +549,17 @@ export function exportZohoBooksCsv(
           ];
 
     for (const item of items) {
-      const isIgst = (Number(item.igstAmount) || Number(bill.igstAmount)) > 0;
+      const itemIgst = Number(item.igstAmount) || 0;
+      const itemCgst = Number(item.cgstAmount) || 0;
+      const itemSgst = Number(item.sgstAmount) || 0;
+      const isIgst =
+        Math.abs(itemIgst) > 0 ||
+        (Math.abs(itemCgst) === 0 && Math.abs(itemSgst) === 0 && Math.abs(Number(bill.igstAmount) || 0) > 0);
       const gstRate = Number(item.gstRate) || 0;
       const taxName = gstRate > 0 ? (isIgst ? `IGST${gstRate}` : `GST${gstRate}`) : 'Exempt';
+      const qtyNum = Number.isFinite(Number(item.quantity)) ? Number(item.quantity) : 0;
+      const rateNum = Number.isFinite(Number(item.unitPrice)) ? Number(item.unitPrice) : 0;
+      const lineTotalNum = Number.isFinite(Number(item.lineTotal)) ? Number(item.lineTotal) : 0;
 
       const line = [
         bill.invoiceNumber,
@@ -525,16 +574,16 @@ export function exportZohoBooksCsv(
         item.itemName,
         item.hsnSac,
         'Cost of Goods Sold',
-        item.quantity || 1,
+        qtyNum,
         item.unit || 'PCS',
-        Number(item.unitPrice || item.taxableValue || 0).toFixed(2),
+        rateNum.toFixed(2),
         Number(item.discount || 0).toFixed(2),
         taxName,
         gstRate,
-        Number(item.cgstAmount || 0).toFixed(2),
-        Number(item.sgstAmount || 0).toFixed(2),
-        Number(item.igstAmount || 0).toFixed(2),
-        Number(item.lineTotal || bill.grandTotal || 0).toFixed(2),
+        itemCgst.toFixed(2),
+        itemSgst.toFixed(2),
+        itemIgst.toFixed(2),
+        lineTotalNum.toFixed(2),
         currency,
         `Imported from CA Saarthi AI (${bill.fileName})`,
       ];
@@ -571,22 +620,19 @@ export const BUSY_EXCEL_COLUMN_MAPPING_DOCS = [
   { column: 'Total Bill Amt', source: 'grandTotal', description: 'Final Voucher Total' },
 ];
 
-export function exportBusyCompatibleExcel(
-  bills: NoSQLBillRecord[],
-  filename = `CASaarthiAI_Busy_Purchase_Import_${new Date().toISOString().slice(0, 10)}.xlsx`
-): void {
+export function buildBusyExcelRows(bills: NoSQLBillRecord[]): Record<string, string | number>[] {
   const busyRows: Record<string, string | number>[] = [];
 
   for (const bill of bills) {
     const sellerGst = validateIndianGstin(bill.sellerGstin);
     const vchDate = formatBusyDateDDMMYYYY(bill.billDate);
-    const isInterState = Number(bill.igstAmount) > 0;
-    const effRate =
-      bill.subtotal > 0 ? Math.round((Number(bill.taxAmount) / Number(bill.subtotal)) * 100) : 18;
+    const isCreditNote = /credit\s*note/i.test(bill.voucherType || '') || Number(bill.grandTotal) < 0;
+    const isInterState = Math.abs(Number(bill.igstAmount) || 0) > 0;
+    const absSub = Math.abs(Number(bill.subtotal) || 0);
+    const absTax = Math.abs(Number(bill.taxAmount) || 0);
+    const effRate = absSub > 0 ? Math.round((absTax / absSub) * 100) : 0;
     const purcType =
-      Number(bill.taxAmount) > 0
-        ? `${isInterState ? 'I' : 'L'}/GST-${effRate}%`
-        : 'Exempt';
+      absTax > 0 ? `${isInterState ? 'I' : 'L'}/GST-${effRate}%` : 'Exempt';
 
     const items =
       bill.items && bill.items.length > 0
@@ -596,7 +642,7 @@ export function exportBusyCompatibleExcel(
               id: `${bill.id}-1`,
               itemName: bill.shopName || 'General Purchase',
               hsnSac: '',
-              quantity: 1,
+              quantity: isCreditNote ? -1 : 1,
               unit: 'PCS',
               unitPrice: bill.subtotal,
               discount: bill.discountAmount,
@@ -605,16 +651,24 @@ export function exportBusyCompatibleExcel(
               cgstAmount: bill.cgstAmount,
               sgstAmount: bill.sgstAmount,
               igstAmount: bill.igstAmount,
+              cessAmount: 0,
               lineTotal: bill.grandTotal,
               extraColumns: {},
             },
           ];
 
-    items.forEach((item) => {
+    items.forEach((item, itemIdx) => {
+      const rowRate = Number.isFinite(Number(item.gstRate)) ? Number(item.gstRate) : 0;
+      const rowIgst = Number(item.igstAmount) || 0;
+      const rowCgst = Number(item.cgstAmount) || 0;
+      const rowSgst = Number(item.sgstAmount) || 0;
+      const rowInterState =
+        Math.abs(rowIgst) > 0 || (Math.abs(rowCgst) === 0 && Math.abs(rowSgst) === 0 && isInterState);
+
       busyRows.push({
         'Vch Series': 'Main',
         'Vch Date': vchDate,
-        'Vch Type': 'Purchase',
+        'Vch Type': isCreditNote ? 'Credit Note' : 'Purchase',
         'Purc Type': purcType,
         'Party Name': bill.shopName,
         'Party GSTIN': sellerGst.normalized || bill.sellerGstin,
@@ -623,21 +677,35 @@ export function exportBusyCompatibleExcel(
         'Bill Date': vchDate,
         'Item Name': item.itemName,
         'HSN Code': item.hsnSac || '',
-        Qty: Number(item.quantity) || 1,
+        Qty: Number.isFinite(Number(item.quantity)) ? Number(item.quantity) : 0,
         Unit: item.unit || 'PCS',
-        Price: Number(item.unitPrice || item.taxableValue || 0),
-        'Taxable Amount': Number(item.taxableValue || bill.subtotal || 0),
-        'CGST %': isInterState ? 0 : (Number(item.gstRate) || effRate) / 2,
-        'CGST Amt': Number(item.cgstAmount || bill.cgstAmount || 0),
-        'SGST %': isInterState ? 0 : (Number(item.gstRate) || effRate) / 2,
-        'SGST Amt': Number(item.sgstAmount || bill.sgstAmount || 0),
-        'IGST %': isInterState ? Number(item.gstRate) || effRate : 0,
-        'IGST Amt': Number(item.igstAmount || bill.igstAmount || 0),
-        'Total Bill Amt': Number(item.lineTotal || bill.grandTotal || 0),
+        Price: Number.isFinite(Number(item.unitPrice)) ? Number(item.unitPrice) : 0,
+        'Taxable Amount': Number.isFinite(Number(item.taxableValue)) ? Number(item.taxableValue) : 0,
+        'CGST %': rowInterState ? 0 : rowRate / 2,
+        'CGST Amt': rowCgst,
+        'SGST %': rowInterState ? 0 : rowRate / 2,
+        'SGST Amt': rowSgst,
+        'IGST %': rowInterState ? rowRate : 0,
+        'IGST Amt': rowIgst,
+        'Cess Amt': Number(item.cessAmount) || 0,
+        'Round Off':
+          itemIdx === 0 && typeof bill.roundOff === 'number' && Number.isFinite(bill.roundOff)
+            ? bill.roundOff
+            : 0,
+        'Total Bill Amt': Number.isFinite(Number(item.lineTotal)) ? Number(item.lineTotal) : 0,
         Narration: `Imported via CA Saarthi AI from ${bill.fileName}`,
       });
     });
   }
+
+  return busyRows;
+}
+
+export function exportBusyCompatibleExcel(
+  bills: NoSQLBillRecord[],
+  filename = `CASaarthiAI_Busy_Purchase_Import_${new Date().toISOString().slice(0, 10)}.xlsx`
+): void {
+  const busyRows = buildBusyExcelRows(bills);
 
   const wb = XLSX.utils.book_new();
   const wsData = XLSX.utils.json_to_sheet(busyRows);
