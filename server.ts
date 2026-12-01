@@ -287,6 +287,17 @@ async function startServer() {
   // 1. Multi-Page Vision OCR & Structured GST Bill Extractor (Part 5.1 & 5.2)
   // ---------------------------------------------------------------------------
   app.post('/api/extract-document', async (req, res) => {
+    const rawBodyBytes = Buffer.byteLength(JSON.stringify(req.body || {}), 'utf8');
+    if (rawBodyBytes > API_MAX_PAYLOAD_BYTES) {
+      res.status(413).json({
+        success: false,
+        needsClientOcr: false,
+        fallbackReason: 'PAYLOAD_TOO_LARGE',
+        error: 'Request payload exceeds the 15 MB maximum size limit.',
+      });
+      return;
+    }
+
     const { images, embeddedText, fileName } = (req.body || {}) as {
       images?: Array<{ mimeType: string; data: string }>;
       embeddedText?: string;
@@ -304,9 +315,9 @@ async function startServer() {
       const ai = getGeminiClient();
       const parts: any[] = [];
 
-      // Support multi-page PDFs (include up to 5 rendered page images)
+      // Support multi-page PDFs (bounded page-by-page up to 10 pages)
       if (Array.isArray(images) && images.length > 0) {
-        for (const img of images.slice(0, 5)) {
+        for (const img of images.slice(0, 10)) {
           if (img?.data) {
             const cleanBase64 = img.data.includes(',') ? img.data.split(',')[1] : img.data;
             parts.push({

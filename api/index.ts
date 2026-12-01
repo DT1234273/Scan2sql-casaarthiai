@@ -222,6 +222,16 @@ export default async function handler(req: any, res: any) {
 
   // 5. Handle /api/extract-document & /api/v1/extract
   if ((url.includes('/api/extract-document') || url.includes('/api/v1/extract')) && req.method === 'POST') {
+    const rawBodyBytes = Buffer.byteLength(JSON.stringify(req.body || {}), 'utf8');
+    if (rawBodyBytes > 15 * 1024 * 1024) {
+      return res.status(413).json({
+        success: false,
+        needsClientOcr: false,
+        fallbackReason: 'PAYLOAD_TOO_LARGE',
+        error: 'Request payload exceeds the 15 MB maximum size limit.',
+      });
+    }
+
     const { images, embeddedText, fileName } = (req.body || {}) as {
       images?: Array<{ mimeType: string; data: string }>;
       embeddedText?: string;
@@ -250,7 +260,7 @@ export default async function handler(req: any, res: any) {
 
       const parts: any[] = [];
       if (Array.isArray(images) && images.length > 0) {
-        for (const img of images.slice(0, 5)) {
+        for (const img of images.slice(0, 10)) {
           if (img?.data) {
             const cleanBase64 = img.data.includes(',') ? img.data.split(',')[1] : img.data;
             parts.push({

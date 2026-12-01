@@ -157,6 +157,16 @@ import {
   mergeLineItemProvenanceIntoEvidence,
   mergeReconstructedItemsWithManualEdits,
 } from './lineItemReconciliation';
+import {
+  DEFAULT_MAX_PDF_PAGES,
+  PER_PAGE_REQUEST_TIMEOUT_MS,
+  MAX_REST_PAYLOAD_BYTES,
+  PdfPageLimitExceededError,
+  processMultipagePdfDocument,
+  type PageProcessingStateRecord,
+  type MultipageProgressSnapshot,
+  type MultipageDocumentProcessingResult,
+} from './multipagePdfProcessor';
 
 // Configure PDF.js worker for browser rendering & coordinate text extraction
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -278,14 +288,20 @@ export interface BatchQueueItem {
   fileName: string;
   fileSize: string;
   fileType: string;
-  status: 'queued' | 'processing' | 'completed' | 'error';
+  status: 'queued' | 'processing' | 'completed' | 'completed_with_warnings' | 'error';
   progress: number;
   stageLabel: string;
+  currentPageNumber?: number;
+  totalPages?: number;
+  pageStates?: PageProcessingStateRecord[];
   extractedSummary?: {
     shopName: string;
     invoiceNumber: string;
     grandTotal: number;
     itemCount: number;
+    completedWithWarnings?: boolean;
+    completedPages?: number;
+    failedPages?: number;
   };
   errorMessage?: string;
 }
@@ -660,6 +676,12 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   const [ocrProgressPercent, setOcrProgressPercent] = useState<number>(0);
   const [batchStatusText, setBatchStatusText] = useState<string>('');
   const [extractionNotices, setExtractionNotices] = useState<string[]>([]);
+  const [activePageStates, setActivePageStates] = useState<PageProcessingStateRecord[]>([]);
+  const [activeCurrentPageNumber, setActiveCurrentPageNumber] = useState<number>(0);
+  const [activeTotalPages, setActiveTotalPages] = useState<number>(0);
+  const [activeDocumentStatus, setActiveDocumentStatus] = useState<
+    'idle' | 'processing' | 'completed' | 'completed_with_warnings' | 'failed'
+  >('idle');
   const [ocrLang, setOcrLang] = useState<'eng+hin' | 'eng' | 'hin'>('eng+hin');
   const [autoAppendToMaster, setAutoAppendToMaster] = useState<boolean>(true);
 
@@ -1344,7 +1366,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         discountBasis?: LineItemDiscountBasis;
       },
       shouldAutoSaveToMaster: boolean,
-      options?: { isSameDraftRescan?: boolean; draftKey?: string }
+      options?: { isSameDraftRescan?: boolean; draftKey?: string; forceNeedsReview?: boolean }
     ) => {
       const isSameDraft = Boolean(options?.isSameDraftRescan);
       const nextExtended = mergeExtendedFieldsForEditor({
@@ -1454,6 +1476,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           []
         );
         const autoNeedsReview =
+          Boolean(options?.forceNeedsReview) ||
           auditCheck.status !== 'VERIFIED' ||
           !Number.isFinite(result.confidence) ||
           result.confidence <= 0 ||
@@ -1526,60 +1549,39 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   );
 
   // ---------------------------------------------------------------------------
-  // Guaranteed Text + Bill Extraction Engine:
-  // 1) Tries Server Vision + PDF Coordinate Layer
-  // 2) NEVER returns early with empty text — if text is < 15 chars, ALWAYS runs
-  //    client-side Tesseract.recognize on the enhanced page images!
+  // Day 5: Bounded Page-by-Page Multipage OCR + Page-Level Recovery Pipeline
+  // 1) Processes up to 10 pages sequentially (maxConcurrentRenderedImages === 1)
+  // 2) Extracts embedded PDF text page-by-page first; renders 2.0x image only when needed
+  // 3) Sends individual page to /api/extract-document (25s timeout, 15 MB guard, 1 transient retry)
+  // 4) Falls back to local Tesseract (eng+hin) per page if cloud OCR fails
+  // 5) Preserves all completed pages in original PDF order even if a page fails
   // ---------------------------------------------------------------------------
-  const extractWithHybridEngine = async (params: {
+  const callSinglePageCloudOcr = async (params: {
+    pageNumber: number;
+    totalPages: number;
+    imageDataUrl?: string;
+    embeddedText: string;
     fileName: string;
-    fileType: string;
-    pageDataUrls: string[];
-    totalPdfPages?: number;
-    embeddedCoordinateText: string;
-    pdfPages?: PdfPageEvidence[];
-    shouldAutoSave: boolean;
-    isSameDraftRescan?: boolean;
-    draftKey?: string;
-    onProgress?: (percent: number, stageLabel: string) => void;
-  }): Promise<{ shopName: string; invoiceNumber: string; grandTotal: number; itemCount: number }> => {
-    const {
-      fileName,
-      fileType,
-      pageDataUrls,
-      totalPdfPages,
-      embeddedCoordinateText,
-      pdfPages = [],
-      shouldAutoSave,
-      isSameDraftRescan = false,
-      draftKey,
-      onProgress,
-    } = params;
-
-    const notices: string[] = [];
-    if (typeof totalPdfPages === 'number' && totalPdfPages > pageDataUrls.length) {
-      notices.push(
-        `Multi-page PDF cap: "${fileName}" has ${totalPdfPages} pages; only the first ${pageDataUrls.length} pages were rendered and read (current cap: 5 pages).`
-      );
-    }
-
-    setScanStepIndex(1);
-    setOcrProgressPercent(35);
-    onProgress?.(38, 'Analyzing invoice layout & GST tax tables...');
-
+    timeoutMs: number;
+    requestPayloadBytes: number;
+  }) => {
     if (activeAbortControllerRef.current) {
       activeAbortControllerRef.current.abort();
     }
     const controller = new AbortController();
     activeAbortControllerRef.current = controller;
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
+    const timeoutId = setTimeout(() => controller.abort(), params.timeoutMs);
 
-    const imagePayloads = pageDataUrls.slice(0, 2).map((dataUrl) => ({
-      mimeType: dataUrl.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png',
-      data: dataUrl,
-    }));
-
-    let aiFallbackReason: string | null = null;
+    const images = params.imageDataUrl
+      ? [
+          {
+            mimeType: params.imageDataUrl.startsWith('data:image/png')
+              ? 'image/png'
+              : 'image/jpeg',
+            data: params.imageDataUrl,
+          },
+        ]
+      : [];
 
     try {
       const apiRes = await fetch('/api/extract-document', {
@@ -1587,329 +1589,334 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          images: imagePayloads,
-          embeddedText: embeddedCoordinateText,
-          fileName,
+          images,
+          embeddedText: params.embeddedText,
+          fileName:
+            params.totalPages > 1
+              ? `${params.fileName} (Page ${params.pageNumber} of ${params.totalPages})`
+              : params.fileName,
         }),
       });
-
       clearTimeout(timeoutId);
 
-      if (apiRes.ok) {
-        const json = await apiRes.json();
-        if (json?.success && json.data) {
-          const d = json.data;
-          const aiText = d.exactRawText ? String(d.exactRawText).trim() : '';
-          const embText = embeddedCoordinateText.trim();
-          const combinedText = aiText.length >= embText.length ? aiText : embText;
-
-          // CRITICAL: Only accept AI result if we actually have readable text (>= 15 chars)!
-          // Otherwise fall through to guaranteed client-side Tesseract OCR below!
-          if (combinedText.length >= 15) {
-            setScanStepIndex(2);
-            setOcrProgressPercent(82);
-            onProgress?.(82, 'Validating GSTIN, HSN codes & line items...');
-            await new Promise((r) => setTimeout(r, 110));
-
-            const extraHeadersObj: Record<string, string> = {};
-            if (Array.isArray(d.extraHeaderFields)) {
-              d.extraHeaderFields.forEach((entry: any) => {
-                if (entry?.key && entry?.value !== undefined) {
-                  extraHeadersObj[String(entry.key).trim()] = String(entry.value).trim();
-                }
-              });
-            }
-
-            const fallbackCrossCheck = parseFallbackBillFromRawText(combinedText, fileName, { pdfPages });
-
-            // Day 4: Coordinate-aware & header-aware table reconstruction merging Gemini Vision + PDF/text tables
-            const reconstructedTable = reconstructLineItemsFromDocument({
-              rawText: combinedText,
-              pdfPages,
-              aiItems: Array.isArray(d.billItems) ? d.billItems : undefined,
-              voucherType: String(d.voucherType || 'Tax Invoice'),
-            });
-
-            const finalItems =
-              reconstructedTable.items.length > 0
-                ? reconstructedTable.items
-                : fallbackCrossCheck.billItems;
-
-            const itemsTaxableSum = decSum(finalItems.map((i) => i.taxableValue));
-            const itemsTotalSum = decSum(finalItems.map((i) => i.lineTotal));
-            const parseHeaderNum = (val: unknown): number | null => {
-              if (val === undefined || val === null || val === '') return null;
-              const n = Number(val);
-              return Number.isFinite(n) ? roundDecimal(n, 2) : null;
-            };
-            const aiCgst = parseHeaderNum(d.cgstAmount);
-            const aiSgst = parseHeaderNum(d.sgstAmount);
-            const aiIgst = parseHeaderNum(d.igstAmount);
-            const aiTax = parseHeaderNum(d.taxAmount);
-            const aiSubtotal = parseHeaderNum(d.subtotal);
-            const aiGrandTotal = parseHeaderNum(d.grandTotal);
-            const aiDiscount = parseHeaderNum(d.discountAmount);
-
-            const cgstTotal =
-              aiCgst !== null
-                ? aiCgst
-                : fallbackCrossCheck.cgstAmount || decSum(finalItems.map((i) => i.cgstAmount));
-            const sgstTotal =
-              aiSgst !== null
-                ? aiSgst
-                : fallbackCrossCheck.sgstAmount || decSum(finalItems.map((i) => i.sgstAmount));
-            const igstTotal =
-              aiIgst !== null ? aiIgst : decSum(finalItems.map((i) => i.igstAmount));
-            const totalTax =
-              aiTax !== null
-                ? aiTax
-                : fallbackCrossCheck.taxAmount || decSum([cgstTotal, sgstTotal, igstTotal]);
-            const subtotalVal =
-              aiSubtotal !== null
-                ? aiSubtotal
-                : fallbackCrossCheck.subtotal || itemsTaxableSum || itemsTotalSum;
-            const grandTotalVal =
-              aiGrandTotal !== null
-                ? aiGrandTotal
-                : fallbackCrossCheck.grandTotal || itemsTotalSum || decAdd(subtotalVal, totalTax);
-
-            const rawShopName = String(d.shopName || '').trim();
-            const cleanShopName =
-              !rawShopName || /demo\s*sample|not\s*a\s*real|synthetic\s*data/i.test(rawShopName)
-                ? fallbackCrossCheck.shopName || fileName.replace(/\.[^.]+$/, '')
-                : rawShopName;
-            const resolvedInvNo = String(
-              d.invoiceNumber || fallbackCrossCheck.invoiceNumber || `INV-${Date.now().toString().slice(-5)}`
-            );
-            const resolvedSellerGstin = String(d.sellerGstin || fallbackCrossCheck.sellerGstin || '');
-            const resolvedBuyerName = String(d.buyerName || '');
-            const resolvedBuyerGstin = String(d.buyerGstin || fallbackCrossCheck.buyerGstin || '');
-            const resolvedBillDate = String(
-              d.billDate || fallbackCrossCheck.billDate || new Date().toISOString().slice(0, 10)
-            );
-            const resolvedPlaceOfSupply = String(d.placeOfSupply || '');
-            const resolvedVoucherType = String(d.voucherType || 'Tax Invoice');
-            const resolvedPaymentMode = String(d.paymentMode || fallbackCrossCheck.paymentMode || 'Cash / UPI');
-            const resolvedDiscount = aiDiscount !== null ? aiDiscount : 0;
-
-            const extractedExtendedFields = extractExtendedFieldsFromBackendResponse(
-              d as Record<string, unknown>
-            );
-
-            // Day 4: Deterministic reconciliation (never mutates extracted printed values)
-            const reconciliationReport = reconcileInvoiceLineItems({
-              items: finalItems,
-              subtotal: subtotalVal,
-              cgstAmount: cgstTotal,
-              sgstAmount: sgstTotal,
-              igstAmount: igstTotal,
-              taxAmount: totalTax,
-              discountAmount: resolvedDiscount,
-              otherCharges: extractedExtendedFields.otherCharges,
-              roundOff: extractedExtendedFields.roundOff,
-              grandTotal: grandTotalVal,
-              sellerGstin: resolvedSellerGstin,
-              buyerGstin: resolvedBuyerGstin,
-              placeOfSupply: resolvedPlaceOfSupply,
-              voucherType: resolvedVoucherType,
-              taxMode: reconstructedTable.detectedTaxMode,
-              discountBasis: reconstructedTable.detectedDiscountBasis,
-            });
-
-            const baseGeminiEvidence = buildGeminiFieldEvidenceMap({
-              extractedValues: {
-                shopName: cleanShopName,
-                sellerGstin: resolvedSellerGstin,
-                buyerName: resolvedBuyerName,
-                buyerGstin: resolvedBuyerGstin,
-                invoiceNumber: resolvedInvNo,
-                billDate: resolvedBillDate,
-                placeOfSupply: resolvedPlaceOfSupply,
-                voucherType: resolvedVoucherType,
-                paymentMode: resolvedPaymentMode,
-                subtotal: subtotalVal,
-                cgstAmount: cgstTotal,
-                sgstAmount: sgstTotal,
-                igstAmount: igstTotal,
-                taxAmount: totalTax,
-                discountAmount: resolvedDiscount,
-                grandTotal: grandTotalVal,
-                ...extractedExtendedFields,
-              },
-              items: finalItems,
-              rawModelFieldEvidence:
-                d.fieldEvidence && typeof d.fieldEvidence === 'object' ? d.fieldEvidence : undefined,
-              pdfPages,
-              totalPages: pageDataUrls.length,
-            });
-
-            const geminiFieldEvidence = mergeLineItemProvenanceIntoEvidence({
-              baseEvidence: baseGeminiEvidence,
-              rowProvenance: reconstructedTable.rowProvenance,
-              reconciliation: reconciliationReport,
-            });
-
-            if (pageDataUrls.length > 2) {
-              notices.push(
-                `Vision AI image cap: analyzed the first 2 page images out of ${pageDataUrls.length} rendered pages${
-                  embeddedCoordinateText.trim() ? ' (embedded PDF text from rendered pages was also supplied)' : ''
-                }. Verify totals and items on later pages.`
-              );
-            }
-            if (reconstructedTable.notices.length > 0) {
-              notices.push(...reconstructedTable.notices);
-            }
-            setExtractionNotices(notices);
-
-            setScanStepIndex(3);
-            setOcrProgressPercent(100);
-
-            const reportedAiConfidence =
-              Number.isFinite(Number(d.confidence)) && Number(d.confidence) > 0
-                ? Math.min(100, Number(Number(d.confidence).toFixed(1)))
-                : 0;
-
-            applyExtractedDataToState(
-              fileName,
-              fileType,
-              pageDataUrls.length,
-              {
-                exactRawText: combinedText,
-                docType: d.docType === 'NORMAL_DOCUMENT' && finalItems.length === 0 ? 'NORMAL_DOCUMENT' : 'SHOP_BILL',
-                confidence: reportedAiConfidence,
-                shopName: cleanShopName,
-                sellerGstin: resolvedSellerGstin,
-                buyerName: resolvedBuyerName,
-                buyerGstin: resolvedBuyerGstin,
-                invoiceNumber: resolvedInvNo,
-                billDate: resolvedBillDate,
-                placeOfSupply: resolvedPlaceOfSupply,
-                voucherType: resolvedVoucherType,
-                paymentMode: resolvedPaymentMode,
-                subtotal: subtotalVal,
-                cgstAmount: cgstTotal,
-                sgstAmount: sgstTotal,
-                igstAmount: igstTotal,
-                taxAmount: totalTax,
-                discountAmount: resolvedDiscount,
-                grandTotal: grandTotalVal,
-                extraHeaderFields: extraHeadersObj,
-                billItems: finalItems,
-                extendedFields: extractedExtendedFields,
-                fieldEvidence: geminiFieldEvidence,
-                taxMode: reconstructedTable.detectedTaxMode,
-                discountBasis: reconstructedTable.detectedDiscountBasis,
-              },
-              shouldAutoSave,
-              { isSameDraftRescan, draftKey }
-            );
-
-            onProgress?.(
-              100,
-              notices.length > 0
-                ? `${shouldAutoSave ? 'Added to Master Sheet' : 'Extraction complete'} (see extraction notices)`
-                : shouldAutoSave
-                ? 'Added to Master Excel Sheet'
-                : 'Extraction complete'
-            );
-            return {
-              shopName: cleanShopName,
-              invoiceNumber: resolvedInvNo,
-              grandTotal: grandTotalVal,
-              itemCount: finalItems.length || 1,
-            };
-          } else {
-            aiFallbackReason = 'EMPTY_AI_TEXT';
-          }
-        } else {
-          aiFallbackReason = String(json?.fallbackReason || 'AI_UNAVAILABLE');
-        }
-      } else {
-        aiFallbackReason = `HTTP_${apiRes.status}`;
+      if (!apiRes.ok) {
+        return {
+          success: false,
+          fallbackReason: `HTTP_${apiRes.status}`,
+          httpStatus: apiRes.status,
+          requestPayloadBytes: params.requestPayloadBytes,
+        };
       }
+
+      const json = await apiRes.json();
+      if (json?.success && json.data) {
+        return {
+          success: true,
+          data: json.data as Record<string, unknown>,
+          httpStatus: apiRes.status,
+          requestPayloadBytes: params.requestPayloadBytes,
+        };
+      }
+
+      return {
+        success: false,
+        fallbackReason: String(json?.fallbackReason || 'AI_UNAVAILABLE'),
+        httpStatus: apiRes.status,
+        requestPayloadBytes: params.requestPayloadBytes,
+      };
     } catch (err: unknown) {
       clearTimeout(timeoutId);
       const isAbort = err instanceof Error && err.name === 'AbortError';
-      aiFallbackReason = isAbort ? 'CLIENT_TIMEOUT' : 'NETWORK_ERROR';
+      return {
+        success: false,
+        fallbackReason: isAbort ? 'CLIENT_TIMEOUT' : 'NETWORK_ERROR',
+        requestPayloadBytes: params.requestPayloadBytes,
+      };
     }
+  };
 
-    // ---------------------------------------------------------------------------
-    // CLIENT-SIDE TESSERACT OCR (PSM 4) + COORDINATE PDF TEXT FALLBACK
-    // Surface explicit fallback reason to reviewer and NEVER silently succeed on empty text
-    // ---------------------------------------------------------------------------
-    const fallbackExplanation =
-      aiFallbackReason === 'CLIENT_TIMEOUT' || aiFallbackReason === 'AI_TIMEOUT'
-        ? 'Cloud Vision AI timed out — fell back to local OCR / embedded PDF text parser. Extended GST fields (IRN, bank, BOE) are not auto-extracted in fallback mode; please review carefully.'
-        : aiFallbackReason === 'MISSING_API_KEY'
-        ? 'Cloud Vision AI is not configured on this server — used local OCR / embedded PDF text fallback. Extended GST fields may need manual entry.'
-        : aiFallbackReason === 'AI_PARSE_ERROR'
-        ? 'Cloud Vision AI returned an unreadable structured response — fell back to local OCR / deterministic parser. Please review all fields.'
-        : aiFallbackReason === 'EMPTY_AI_TEXT'
-        ? 'Cloud Vision AI returned insufficient readable text — fell back to local Tesseract OCR. Please verify extracted figures.'
-        : 'Cloud Vision AI was unavailable — fell back to local OCR / embedded PDF text parser. Extended GST fields may need manual entry.';
-    notices.push(fallbackExplanation);
+  const finalizeMultipageDocumentToEditor = async (params: {
+    fileName: string;
+    fileType: string;
+    multipageResult: MultipageDocumentProcessingResult;
+    shouldAutoSave: boolean;
+    isSameDraftRescan?: boolean;
+    draftKey?: string;
+    onProgress?: (snapshot: MultipageProgressSnapshot) => void;
+  }): Promise<{
+    shopName: string;
+    invoiceNumber: string;
+    grandTotal: number;
+    itemCount: number;
+    completedWithWarnings: boolean;
+    completedPages: number;
+    failedPages: number;
+  }> => {
+    const {
+      fileName,
+      fileType,
+      multipageResult,
+      shouldAutoSave,
+      isSameDraftRescan = false,
+      draftKey,
+    } = params;
 
-    setScanStepIndex(1);
-    let fullRawText = embeddedCoordinateText.trim();
-    const tesseractPages: TesseractPageEvidence[] = [];
+    const {
+      totalPages,
+      documentStatus,
+      combinedRawText,
+      pdfPages,
+      tesseractPages,
+      mergedAiData,
+      notices: pageNotices,
+      completedPageCount,
+      needsReviewPageCount,
+      failedPageCount,
+    } = multipageResult;
 
-    if (fullRawText.length < 25 && pageDataUrls.length > 0) {
-      onProgress?.(45, 'Cloud AI unavailable — running local Tesseract OCR fallback...');
-      const pageTexts: string[] = [];
-      const pagesToOcr = Math.min(pageDataUrls.length, 3);
-      if (pageDataUrls.length > pagesToOcr) {
-        notices.push(
-          `Local OCR page cap: scanned pages 1–${pagesToOcr} of ${pageDataUrls.length} rendered pages (current local OCR cap: 3 pages).`
-        );
-      }
-      for (let i = 0; i < pagesToOcr; i++) {
-        const pageEvidence = await recognizePageTextOptimal(
-          pageDataUrls[i],
-          ocrLang,
-          i + 1,
-          (progress) => {
-            const pct = Math.min(88, Math.max(45, Math.round(45 + ((i + progress) / pagesToOcr) * 43)));
-            setOcrProgressPercent(pct);
-            onProgress?.(pct, `Local OCR scanning page ${i + 1} of ${pagesToOcr} (${pct}%)...`);
-          }
-        );
-        tesseractPages.push(pageEvidence);
-        if (pageEvidence.text) {
-          pageTexts.push(pagesToOcr > 1 ? `=== Page ${i + 1} ===\n${pageEvidence.text}` : pageEvidence.text);
-        }
-      }
-      fullRawText = pageTexts.join('\n\n').trim();
-    } else {
-      onProgress?.(78, 'Cloud AI fallback — parsing embedded PDF coordinate text...');
-      await new Promise((r) => setTimeout(r, 120));
-    }
+    const notices = [...pageNotices];
+    const completedWithWarnings = documentStatus === 'completed_with_warnings';
 
-    if (fullRawText.length < 3) {
+    if (documentStatus === 'failed' || combinedRawText.length < 3) {
       const failureMsg =
-        'No readable text could be extracted from this file (Cloud AI and local OCR both returned empty text). No blank bill was saved — please upload a clearer scan or retry.';
+        notices.length > 0
+          ? `Extraction failed across all ${totalPages} page(s): ${notices.join(' | ')}`
+          : 'No readable text could be extracted from this file (Cloud AI and local OCR both returned empty text). No blank bill was saved — please upload a clearer scan or retry.';
       setExtractedText(failureMsg);
       setConfidenceScore(0);
       setExtractionNotices([...notices, failureMsg]);
+      setActiveDocumentStatus('failed');
       setScanStepIndex(3);
       setOcrProgressPercent(100);
-      onProgress?.(100, 'Extraction failed — no readable text detected');
       throw new Error(failureMsg);
     }
 
     setScanStepIndex(2);
-    onProgress?.(92, 'Structuring GST summary & line items...');
-    const fallbackParsed = parseFallbackBillFromRawText(fullRawText, fileName, {
+    setOcrProgressPercent(92);
+
+    const fallbackParsed = parseFallbackBillFromRawText(combinedRawText, fileName, {
       pdfPages,
       tesseractPages,
     });
+
+    if (mergedAiData) {
+      const d = mergedAiData;
+      const extraHeadersObj: Record<string, string> = {};
+      if (Array.isArray(d.extraHeaderFields)) {
+        d.extraHeaderFields.forEach((entry: any) => {
+          if (entry?.key && entry?.value !== undefined) {
+            extraHeadersObj[String(entry.key).trim()] = String(entry.value).trim();
+          }
+        });
+      }
+
+      const reconstructedTable = reconstructLineItemsFromDocument({
+        rawText: combinedRawText,
+        pdfPages,
+        tesseractPages,
+        aiItems: Array.isArray(d.billItems) ? (d.billItems as any[]) : undefined,
+        voucherType: String(d.voucherType || fallbackParsed.voucherType || 'Tax Invoice'),
+      });
+
+      const finalItems =
+        reconstructedTable.items.length > 0
+          ? reconstructedTable.items
+          : fallbackParsed.billItems;
+
+      const itemsTaxableSum = decSum(finalItems.map((i) => i.taxableValue));
+      const itemsTotalSum = decSum(finalItems.map((i) => i.lineTotal));
+      const parseHeaderNum = (val: unknown): number | null => {
+        if (val === undefined || val === null || val === '') return null;
+        const n = Number(val);
+        return Number.isFinite(n) ? roundDecimal(n, 2) : null;
+      };
+      const aiCgst = parseHeaderNum(d.cgstAmount);
+      const aiSgst = parseHeaderNum(d.sgstAmount);
+      const aiIgst = parseHeaderNum(d.igstAmount);
+      const aiTax = parseHeaderNum(d.taxAmount);
+      const aiSubtotal = parseHeaderNum(d.subtotal);
+      const aiGrandTotal = parseHeaderNum(d.grandTotal);
+      const aiDiscount = parseHeaderNum(d.discountAmount);
+
+      const cgstTotal =
+        aiCgst !== null && (totalPages === 1 || aiCgst >= decSum(finalItems.map((i) => i.cgstAmount)))
+          ? aiCgst
+          : decSum(finalItems.map((i) => i.cgstAmount)) || fallbackParsed.cgstAmount || aiCgst || 0;
+      const sgstTotal =
+        aiSgst !== null && (totalPages === 1 || aiSgst >= decSum(finalItems.map((i) => i.sgstAmount)))
+          ? aiSgst
+          : decSum(finalItems.map((i) => i.sgstAmount)) || fallbackParsed.sgstAmount || aiSgst || 0;
+      const igstTotal =
+        aiIgst !== null && (totalPages === 1 || aiIgst >= decSum(finalItems.map((i) => i.igstAmount)))
+          ? aiIgst
+          : decSum(finalItems.map((i) => i.igstAmount)) || aiIgst || 0;
+      const totalTax =
+        aiTax !== null && (totalPages === 1 || aiTax >= decSum([cgstTotal, sgstTotal, igstTotal]))
+          ? aiTax
+          : fallbackParsed.taxAmount || decSum([cgstTotal, sgstTotal, igstTotal]);
+      const subtotalVal =
+        aiSubtotal !== null && (totalPages === 1 || aiSubtotal >= itemsTaxableSum)
+          ? aiSubtotal
+          : itemsTaxableSum || fallbackParsed.subtotal || aiSubtotal || itemsTotalSum;
+      const grandTotalVal =
+        aiGrandTotal !== null && (totalPages === 1 || aiGrandTotal >= itemsTotalSum)
+          ? aiGrandTotal
+          : itemsTotalSum || fallbackParsed.grandTotal || aiGrandTotal || decAdd(subtotalVal, totalTax);
+
+      const rawShopName = String(d.shopName || '').trim();
+      const cleanShopName =
+        !rawShopName || /demo\s*sample|not\s*a\s*real|synthetic\s*data/i.test(rawShopName)
+          ? fallbackParsed.shopName || fileName.replace(/\.[^.]+$/, '')
+          : rawShopName;
+      const resolvedInvNo = String(
+        d.invoiceNumber || fallbackParsed.invoiceNumber || `INV-${Date.now().toString().slice(-5)}`
+      );
+      const resolvedSellerGstin = String(d.sellerGstin || fallbackParsed.sellerGstin || '');
+      const resolvedBuyerName = String(d.buyerName || '');
+      const resolvedBuyerGstin = String(d.buyerGstin || fallbackParsed.buyerGstin || '');
+      const resolvedBillDate = String(
+        d.billDate || fallbackParsed.billDate || new Date().toISOString().slice(0, 10)
+      );
+      const resolvedPlaceOfSupply = String(d.placeOfSupply || fallbackParsed.placeOfSupply || '');
+      const resolvedVoucherType = String(d.voucherType || fallbackParsed.voucherType || 'Tax Invoice');
+      const resolvedPaymentMode = String(d.paymentMode || fallbackParsed.paymentMode || 'Cash / UPI');
+      const resolvedDiscount = aiDiscount !== null ? aiDiscount : fallbackParsed.discountAmount || 0;
+
+      const extractedExtendedFields = extractExtendedFieldsFromBackendResponse(d);
+
+      const reconciliationReport = reconcileInvoiceLineItems({
+        items: finalItems,
+        subtotal: subtotalVal,
+        cgstAmount: cgstTotal,
+        sgstAmount: sgstTotal,
+        igstAmount: igstTotal,
+        taxAmount: totalTax,
+        discountAmount: resolvedDiscount,
+        otherCharges: extractedExtendedFields.otherCharges,
+        roundOff: extractedExtendedFields.roundOff,
+        grandTotal: grandTotalVal,
+        sellerGstin: resolvedSellerGstin,
+        buyerGstin: resolvedBuyerGstin,
+        placeOfSupply: resolvedPlaceOfSupply,
+        voucherType: resolvedVoucherType,
+        taxMode: reconstructedTable.detectedTaxMode,
+        discountBasis: reconstructedTable.detectedDiscountBasis,
+      });
+
+      const baseGeminiEvidence = buildGeminiFieldEvidenceMap({
+        extractedValues: {
+          shopName: cleanShopName,
+          sellerGstin: resolvedSellerGstin,
+          buyerName: resolvedBuyerName,
+          buyerGstin: resolvedBuyerGstin,
+          invoiceNumber: resolvedInvNo,
+          billDate: resolvedBillDate,
+          placeOfSupply: resolvedPlaceOfSupply,
+          voucherType: resolvedVoucherType,
+          paymentMode: resolvedPaymentMode,
+          subtotal: subtotalVal,
+          cgstAmount: cgstTotal,
+          sgstAmount: sgstTotal,
+          igstAmount: igstTotal,
+          taxAmount: totalTax,
+          discountAmount: resolvedDiscount,
+          grandTotal: grandTotalVal,
+          ...extractedExtendedFields,
+        },
+        items: finalItems,
+        rawModelFieldEvidence:
+          d.fieldEvidence && typeof d.fieldEvidence === 'object'
+            ? (d.fieldEvidence as any)
+            : undefined,
+        pdfPages,
+        totalPages,
+      });
+
+      const geminiFieldEvidence = mergeLineItemProvenanceIntoEvidence({
+        baseEvidence: baseGeminiEvidence,
+        rowProvenance: reconstructedTable.rowProvenance,
+        reconciliation: reconciliationReport,
+      });
+
+      if (reconstructedTable.notices.length > 0) {
+        notices.push(...reconstructedTable.notices);
+      }
+      setExtractionNotices(notices);
+      setActiveDocumentStatus(completedWithWarnings ? 'completed_with_warnings' : 'completed');
+      setScanStepIndex(3);
+      setOcrProgressPercent(100);
+
+      const reportedAiConfidence =
+        Number.isFinite(Number(d.confidence)) && Number(d.confidence) > 0
+          ? Math.min(100, Number(Number(d.confidence).toFixed(1)))
+          : 0;
+
+      applyExtractedDataToState(
+        fileName,
+        fileType,
+        totalPages,
+        {
+          exactRawText: combinedRawText,
+          docType:
+            d.docType === 'NORMAL_DOCUMENT' && finalItems.length === 0
+              ? 'NORMAL_DOCUMENT'
+              : 'SHOP_BILL',
+          confidence: reportedAiConfidence,
+          shopName: cleanShopName,
+          sellerGstin: resolvedSellerGstin,
+          buyerName: resolvedBuyerName,
+          buyerGstin: resolvedBuyerGstin,
+          invoiceNumber: resolvedInvNo,
+          billDate: resolvedBillDate,
+          placeOfSupply: resolvedPlaceOfSupply,
+          voucherType: resolvedVoucherType,
+          paymentMode: resolvedPaymentMode,
+          subtotal: subtotalVal,
+          cgstAmount: cgstTotal,
+          sgstAmount: sgstTotal,
+          igstAmount: igstTotal,
+          taxAmount: totalTax,
+          discountAmount: resolvedDiscount,
+          grandTotal: grandTotalVal,
+          extraHeaderFields: extraHeadersObj,
+          billItems: finalItems,
+          extendedFields: extractedExtendedFields,
+          fieldEvidence: geminiFieldEvidence,
+          taxMode: reconstructedTable.detectedTaxMode,
+          discountBasis: reconstructedTable.detectedDiscountBasis,
+        },
+        shouldAutoSave,
+        {
+          isSameDraftRescan,
+          draftKey,
+          forceNeedsReview: completedWithWarnings,
+        }
+      );
+
+      return {
+        shopName: cleanShopName,
+        invoiceNumber: resolvedInvNo,
+        grandTotal: grandTotalVal,
+        itemCount: finalItems.length || 1,
+        completedWithWarnings,
+        completedPages: completedPageCount + needsReviewPageCount,
+        failedPages: failedPageCount,
+      };
+    }
+
+    // Fallback when all readable pages came from embedded PDF text or local Tesseract OCR without Gemini structured response
     const fallbackReconstructed = reconstructLineItemsFromDocument({
-      rawText: fullRawText,
+      rawText: combinedRawText,
       pdfPages,
       tesseractPages,
       voucherType: fallbackParsed.voucherType,
     });
+    const fallbackItems =
+      fallbackReconstructed.items.length > 0
+        ? fallbackReconstructed.items
+        : fallbackParsed.billItems;
     const fallbackReconciliation = reconcileInvoiceLineItems({
-      items: fallbackParsed.billItems,
+      items: fallbackItems,
       subtotal: fallbackParsed.subtotal,
       cgstAmount: fallbackParsed.cgstAmount,
       sgstAmount: fallbackParsed.sgstAmount,
@@ -1941,16 +1948,18 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       notices.push(...fallbackReconstructed.notices);
     }
     setExtractionNotices(notices);
+    setActiveDocumentStatus(completedWithWarnings ? 'completed_with_warnings' : 'completed');
     setScanStepIndex(3);
     setOcrProgressPercent(100);
 
     applyExtractedDataToState(
       fileName,
       fileType,
-      pageDataUrls.length,
+      totalPages,
       {
         ...fallbackParsed,
-        exactRawText: fullRawText,
+        billItems: fallbackItems,
+        exactRawText: combinedRawText,
         confidence: fallbackConfidence,
         extendedFields: {},
         fieldEvidence: mergedFallbackEvidence,
@@ -1958,22 +1967,25 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         discountBasis: fallbackReconstructed.detectedDiscountBasis,
       },
       shouldAutoSave,
-      { isSameDraftRescan, draftKey }
+      {
+        isSameDraftRescan,
+        draftKey,
+        forceNeedsReview: true,
+      }
     );
 
-    onProgress?.(
-      100,
-      shouldAutoSave ? 'Added via local OCR fallback (Review required)' : 'Local OCR fallback complete (Review required)'
-    );
     return {
       shopName: fallbackParsed.shopName || fileName.replace(/\.[^.]+$/, ''),
       invoiceNumber: fallbackParsed.invoiceNumber || 'INV',
       grandTotal: fallbackParsed.grandTotal || 0,
-      itemCount: fallbackParsed.billItems.length || 1,
+      itemCount: fallbackItems.length || 1,
+      completedWithWarnings: true,
+      completedPages: completedPageCount + needsReviewPageCount,
+      failedPages: failedPageCount,
     };
   };
 
-  // Manual Re-Scan / Deep Enhance Exact Text Button Handler (Always runs OCR if needed!)
+  // Manual Re-Scan / Deep Enhance Exact Text Button Handler (Supports up to 10 pages sequentially)
   const handleDeepReScanExactText = async () => {
     if (previewImages.length === 0) {
       showToast('Please upload a PDF or Image first.');
@@ -1981,30 +1993,33 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     }
     setIsProcessing(true);
     setScanStepIndex(1);
-    setOcrProgressPercent(35);
+    setOcrProgressPercent(15);
     try {
       const pageTexts: string[] = [];
       const tesseractPages: TesseractPageEvidence[] = [];
-      const pagesToScan = Math.min(previewImages.length, 3);
+      const pagesToScan = Math.min(previewImages.length, DEFAULT_MAX_PDF_PAGES);
       for (let i = 0; i < pagesToScan; i++) {
         const pageEvidence = await recognizePageTextOptimal(
           previewImages[i],
           ocrLang,
           i + 1,
           (progress) => {
-            setOcrProgressPercent(Math.round(((i + progress) / pagesToScan) * 100));
+            const pct = Math.min(100, Math.max(15, Math.round(((i + progress) / pagesToScan) * 100)));
+            setOcrProgressPercent((prev) => Math.max(prev, pct));
           }
         );
         tesseractPages.push(pageEvidence);
         if (pageEvidence.text) {
-          pageTexts.push(pageEvidence.text);
+          pageTexts.push(
+            pagesToScan > 1 ? `=== Page ${i + 1} ===\n${pageEvidence.text}` : pageEvidence.text
+          );
         }
       }
       const combined = pageTexts.join('\n\n').trim();
       const rescanNotices: string[] = [];
       if (previewImages.length > pagesToScan) {
         rescanNotices.push(
-          `Deep OCR re-scan covered pages 1–${pagesToScan} of ${previewImages.length} rendered pages (local OCR cap: 3 pages).`
+          `Deep OCR re-scan covered pages 1–${pagesToScan} of ${previewImages.length} rendered pages (supported limit: ${DEFAULT_MAX_PDF_PAGES} pages).`
         );
       }
       if (combined) {
@@ -2052,12 +2067,24 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     }
   };
 
-  // Process a single File (PDF or Image) with High-DPI rendering & memory cleanup
+  // Process a single File (PDF up to 10 pages sequentially or Image) with High-DPI rendering & memory cleanup
   const processSingleFile = async (
     file: File,
     shouldAutoSave: boolean,
-    onProgress?: (percent: number, stageLabel: string) => void
-  ): Promise<{ shopName: string; invoiceNumber: string; grandTotal: number; itemCount: number }> => {
+    onProgress?: (
+      percent: number,
+      stageLabel: string,
+      snapshot?: MultipageProgressSnapshot
+    ) => void
+  ): Promise<{
+    shopName: string;
+    invoiceNumber: string;
+    grandTotal: number;
+    itemCount: number;
+    completedWithWarnings?: boolean;
+    completedPages?: number;
+    failedPages?: number;
+  }> => {
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
     const isPdf = ext === 'pdf';
 
@@ -2065,84 +2092,168 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setUploadedFileSize(`${(file.size / 1024).toFixed(1)} KB`);
     setUploadedFileType(isPdf ? 'PDF' : ext.toUpperCase());
     setExtractionNotices([]);
+    setActivePageStates([]);
+    setActiveCurrentPageNumber(1);
+    setActiveTotalPages(1);
+    setActiveDocumentStatus('processing');
     setExtractedText('Reading high-resolution document text...');
     setScanStepIndex(0);
-    setOcrProgressPercent(12);
-    onProgress?.(12, isPdf ? 'Opening PDF & initializing High-DPI renderer...' : 'Reading & enhancing invoice image...');
+    setOcrProgressPercent(5);
+    onProgress?.(
+      5,
+      isPdf
+        ? 'Opening PDF & checking page count (max 10 pages per file)...'
+        : 'Reading & enhancing invoice image...'
+    );
+
+    const handleSnapshotProgress = (snapshot: MultipageProgressSnapshot) => {
+      setActivePageStates(snapshot.pageStates);
+      setActiveCurrentPageNumber(snapshot.currentPageNumber);
+      setActiveTotalPages(snapshot.totalPages);
+      setActiveDocumentStatus(snapshot.documentStatus);
+      setOcrProgressPercent((prev) => Math.max(prev, snapshot.overallPercent));
+      if (snapshot.overallPercent < 30) {
+        setScanStepIndex(0);
+      } else if (snapshot.overallPercent < 85) {
+        setScanStepIndex(1);
+      } else if (snapshot.overallPercent < 100) {
+        setScanStepIndex(2);
+      } else {
+        setScanStepIndex(3);
+      }
+      onProgress?.(snapshot.overallPercent, snapshot.stageLabel, snapshot);
+    };
 
     if (isPdf) {
       const arrayBuffer = await file.arrayBuffer();
       const uint8Data = new Uint8Array(arrayBuffer);
       const loadingTask = pdfjsLib.getDocument({ data: uint8Data });
       let pdf: pdfjsLib.PDFDocumentProxy | null = null;
+      const previewThumbUrls: string[] = [];
 
       try {
         pdf = await loadingTask.promise;
-        const numPages = Math.min(pdf.numPages, 5);
+        setActiveTotalPages(pdf.numPages);
 
-        const renderedPageUrls: string[] = [];
-        const pageTextBlocks: string[] = [];
-        const pdfPages: PdfPageEvidence[] = [];
-
-        for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-          const renderPct = Math.round(14 + (pageNum / numPages) * 18);
-          setOcrProgressPercent(renderPct);
-          onProgress?.(renderPct, `Rendering PDF page ${pageNum} of ${numPages} at 2.0x DPI...`);
-
-          const page = await pdf.getPage(pageNum);
-          // Capture native 1.0x PDF point dimensions matching textContent.items transform coordinates
-          const baseViewport = page.getViewport({ scale: 1.0 });
-          // Render at 2.0x High-DPI so small fonts, GSTINs, HSN codes & Hindi matras are razor-sharp
-          const viewport = page.getViewport({ scale: 2.0 });
-          const canvas = document.createElement('canvas');
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, canvas.width ? 0 : 0, canvas.width, canvas.height);
-            await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
-            const rawPageUrl = canvas.toDataURL('image/jpeg', 0.92);
-            const enhancedPageUrl = await enhanceImageForSharpOcr(rawPageUrl);
-            renderedPageUrls.push(enhancedPageUrl);
+        const multipageResult = await processMultipagePdfDocument(
+          {
+            getPageCount: () => pdf!.numPages,
+            extractEmbeddedPage: async (pageNum: number) => {
+              const page = await pdf!.getPage(pageNum);
+              try {
+                const baseViewport = page.getViewport({ scale: 1.0 });
+                const textContent = await page.getTextContent();
+                const pageEvidence = extractStructuredPdfPageEvidence({
+                  pageNumber: pageNum,
+                  pageWidth: baseViewport.width,
+                  pageHeight: baseViewport.height,
+                  items: textContent.items as any[],
+                });
+                // Capture a lightweight 1.0x preview thumbnail for the left-column viewer
+                // and immediately release the canvas so full-res 2.0x OCR buffers are never retained.
+                const previewCanvas = document.createElement('canvas');
+                previewCanvas.width = baseViewport.width;
+                previewCanvas.height = baseViewport.height;
+                const pCtx = previewCanvas.getContext('2d');
+                if (pCtx) {
+                  pCtx.fillStyle = '#ffffff';
+                  pCtx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
+                  await page.render({
+                    canvasContext: pCtx,
+                    viewport: baseViewport,
+                    canvas: previewCanvas,
+                  } as any).promise;
+                  previewThumbUrls[pageNum - 1] = previewCanvas.toDataURL('image/jpeg', 0.72);
+                }
+                previewCanvas.width = 0;
+                previewCanvas.height = 0;
+                return {
+                  pageEvidence,
+                  formattedText: pageEvidence.formattedText,
+                };
+              } finally {
+                page.cleanup();
+              }
+            },
+            renderPageToImage: async (pageNum: number) => {
+              const page = await pdf!.getPage(pageNum);
+              let canvas: HTMLCanvasElement | null = document.createElement('canvas');
+              try {
+                const viewport = page.getViewport({ scale: 2.0 });
+                canvas.width = viewport.width;
+                canvas.height = viewport.height;
+                const ctx = canvas.getContext('2d');
+                let enhancedPageUrl = '';
+                if (ctx) {
+                  ctx.fillStyle = '#ffffff';
+                  ctx.fillRect(0, 0, canvas.width, canvas.height);
+                  await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+                  const rawPageUrl = canvas.toDataURL('image/jpeg', 0.9);
+                  enhancedPageUrl = await enhanceImageForSharpOcr(rawPageUrl);
+                  if (!previewThumbUrls[pageNum - 1]) {
+                    previewThumbUrls[pageNum - 1] = enhancedPageUrl;
+                  }
+                }
+                return {
+                  imageDataUrl: enhancedPageUrl,
+                  release: () => {
+                    enhancedPageUrl = '';
+                    if (canvas) {
+                      canvas.width = 0;
+                      canvas.height = 0;
+                      canvas = null;
+                    }
+                  },
+                };
+              } finally {
+                if (canvas) {
+                  canvas.width = 0;
+                  canvas.height = 0;
+                }
+                page.cleanup();
+              }
+            },
+          },
+          {
+            fileName: file.name,
+            maxPages: DEFAULT_MAX_PDF_PAGES,
+            ocrLang,
+            perPageTimeoutMs: PER_PAGE_REQUEST_TIMEOUT_MS,
+            maxRestPayloadBytes: MAX_REST_PAYLOAD_BYTES,
+            callCloudOcrForPage: callSinglePageCloudOcr,
+            runLocalTesseractForPage: async ({ pageNumber, imageDataUrl, ocrLang: lang, onProgress: onTessProg }) =>
+              recognizePageTextOptimal(imageDataUrl, lang, pageNumber, onTessProg),
+            onProgress: handleSnapshotProgress,
           }
+        );
 
-          const textContent = await page.getTextContent();
-          const pageEvidence = extractStructuredPdfPageEvidence({
-            pageNumber: pageNum,
-            pageWidth: baseViewport.width,
-            pageHeight: baseViewport.height,
-            items: textContent.items as any[],
-          });
-          if (pageEvidence.lines.length > 0) {
-            pdfPages.push(pageEvidence);
-          }
-          if (pageEvidence.formattedText.trim()) {
-            pageTextBlocks.push(
-              numPages > 1 ? `=== Page ${pageNum} ===\n${pageEvidence.formattedText}` : pageEvidence.formattedText
-            );
-          }
-          page.cleanup();
+        const validPreviews = previewThumbUrls.filter(Boolean);
+        if (validPreviews.length > 0) {
+          setPreviewImages(validPreviews);
+          setActivePageIndex(0);
         }
 
-        const fullEmbeddedText = pageTextBlocks.join('\n\n');
-        setPreviewImages(renderedPageUrls);
-        setActivePageIndex(0);
-
-        if (fullEmbeddedText.trim()) {
-          setExtractedText(fullEmbeddedText);
+        if (multipageResult.combinedRawText) {
+          setExtractedText(multipageResult.combinedRawText);
         }
 
-        return await extractWithHybridEngine({
+        return await finalizeMultipageDocumentToEditor({
           fileName: file.name,
           fileType: 'PDF',
-          pageDataUrls: renderedPageUrls,
-          totalPdfPages: pdf.numPages,
-          embeddedCoordinateText: fullEmbeddedText,
-          pdfPages,
+          multipageResult,
           shouldAutoSave,
-          onProgress,
+          onProgress: handleSnapshotProgress,
         });
+      } catch (err: unknown) {
+        if (err instanceof PdfPageLimitExceededError) {
+          setExtractionNotices([err.message]);
+          setExtractedText(err.message);
+          setActiveDocumentStatus('failed');
+          setScanStepIndex(3);
+          setOcrProgressPercent(100);
+          showToast(err.message);
+        }
+        throw err;
       } finally {
         try {
           if (pdf) {
@@ -2164,27 +2275,57 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         reader.readAsDataURL(file);
       });
 
-      onProgress?.(24, 'Enhancing image contrast & sharpness for OCR...');
-      setOcrProgressPercent(24);
-      // Enhance image contrast & sharpness for accurate OCR
-      const enhancedDataUrl = await enhanceImageForSharpOcr(rawDataUrl);
-
+      let enhancedDataUrl = await enhanceImageForSharpOcr(rawDataUrl);
       setPreviewImages([enhancedDataUrl]);
       setActivePageIndex(0);
 
-      return await extractWithHybridEngine({
+      const singleImageResult = await processMultipagePdfDocument(
+        {
+          getPageCount: () => 1,
+          extractEmbeddedPage: async () => ({
+            pageEvidence: {
+              pageNumber: 1,
+              pageWidth: 0,
+              pageHeight: 0,
+              coordinateSystem: 'pdf_points_bottom_left',
+              tokens: [],
+              lines: [],
+              formattedText: '',
+            },
+            formattedText: '',
+          }),
+          renderPageToImage: async () => ({
+            imageDataUrl: enhancedDataUrl,
+            release: () => {
+              enhancedDataUrl = '';
+            },
+          }),
+        },
+        {
+          fileName: file.name,
+          maxPages: DEFAULT_MAX_PDF_PAGES,
+          ocrLang,
+          perPageTimeoutMs: PER_PAGE_REQUEST_TIMEOUT_MS,
+          maxRestPayloadBytes: MAX_REST_PAYLOAD_BYTES,
+          callCloudOcrForPage: callSinglePageCloudOcr,
+          runLocalTesseractForPage: async ({ pageNumber, imageDataUrl, ocrLang: lang, onProgress: onTessProg }) =>
+            recognizePageTextOptimal(imageDataUrl, lang, pageNumber, onTessProg),
+          onProgress: handleSnapshotProgress,
+        }
+      );
+
+      return await finalizeMultipageDocumentToEditor({
         fileName: file.name,
         fileType: ext.toUpperCase(),
-        pageDataUrls: [enhancedDataUrl],
-        embeddedCoordinateText: '',
+        multipageResult: singleImageResult,
         shouldAutoSave,
-        onProgress,
+        onProgress: handleSnapshotProgress,
       });
     }
   };
 
   // ---------------------------------------------------------------------------
-  // Batch Invoice Upload Queue & Individual Per-File Progress Tracking
+  // Batch Invoice Upload Queue & Individual Per-File + Per-Page Progress Tracking
   // ---------------------------------------------------------------------------
   const [batchQueue, setBatchQueue] = useState<BatchQueueItem[]>([]);
   const [isBatchDragOver, setIsBatchDragOver] = useState<boolean>(false);
@@ -2194,6 +2335,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     if (itemsToRun.length === 0) return;
     setIsProcessing(true);
     let completedCount = 0;
+    let warningCount = 0;
 
     try {
       for (let i = 0; i < itemsToRun.length; i++) {
@@ -2207,37 +2349,63 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         setBatchQueue((prev) =>
           prev.map((q) =>
             q.id === item.id
-              ? { ...q, status: 'processing', progress: 8, stageLabel: 'Initializing document scanner...', errorMessage: undefined }
+              ? {
+                  ...q,
+                  status: 'processing',
+                  progress: 5,
+                  stageLabel: 'Initializing document scanner...',
+                  errorMessage: undefined,
+                }
               : q
           )
         );
 
         try {
           const shouldSave = totalInBatch > 1 ? true : autoAppendToMaster;
-          const summary = await processSingleFile(item.file, shouldSave, (pct, stageLabel) => {
-            setBatchQueue((prev) =>
-              prev.map((q) =>
-                q.id === item.id
-                  ? {
-                      ...q,
-                      status: 'processing',
-                      progress: Math.max(q.progress, pct),
-                      stageLabel,
-                    }
-                  : q
-              )
-            );
-          });
+          const summary = await processSingleFile(
+            item.file,
+            shouldSave,
+            (pct, stageLabel, snapshot) => {
+              setBatchQueue((prev) =>
+                prev.map((q) =>
+                  q.id === item.id
+                    ? {
+                        ...q,
+                        status: 'processing',
+                        progress: Math.max(q.progress, pct),
+                        stageLabel,
+                        ...(snapshot
+                          ? {
+                              currentPageNumber: snapshot.currentPageNumber,
+                              totalPages: snapshot.totalPages,
+                              pageStates: snapshot.pageStates,
+                            }
+                          : {}),
+                      }
+                    : q
+                )
+              );
+            }
+          );
 
           completedCount++;
+          if (summary.completedWithWarnings) {
+            warningCount++;
+          }
           setBatchQueue((prev) =>
             prev.map((q) =>
               q.id === item.id
                 ? {
                     ...q,
-                    status: 'completed',
+                    status: summary.completedWithWarnings ? 'completed_with_warnings' : 'completed',
                     progress: 100,
-                    stageLabel: shouldSave ? 'Added to Master Excel Sheet' : 'Scan Complete',
+                    stageLabel: summary.completedWithWarnings
+                      ? `Completed with warnings (${summary.completedPages ?? 1} page(s) extracted${
+                          summary.failedPages ? `, ${summary.failedPages} failed` : ''
+                        }) — Review required`
+                      : shouldSave
+                      ? 'Added to Master Excel Sheet'
+                      : 'Scan Complete',
                     extractedSummary: summary,
                   }
                 : q
@@ -2262,20 +2430,30 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
       const failedCount = itemsToRun.length - completedCount;
       if (itemsToRun.length > 1) {
-        if (failedCount > 0) {
+        if (failedCount > 0 || warningCount > 0) {
           showToast(
-            `Batch finished: ${completedCount} of ${itemsToRun.length} scanned; ${failedCount} failed — check queue error details or retry.`
+            `Batch finished: ${completedCount} of ${itemsToRun.length} scanned${
+              warningCount > 0 ? ` (${warningCount} with page warnings)` : ''
+            }; ${failedCount} failed — review notices.`
           );
         } else if (completedCount > 0) {
-          showToast(`Batch complete: ${completedCount} of ${itemsToRun.length} invoices scanned & added to Master Sheet!`);
+          showToast(
+            `Batch complete: ${completedCount} of ${itemsToRun.length} invoices scanned & added to Master Sheet!`
+          );
         }
       } else if (itemsToRun.length === 1) {
         if (completedCount === 1) {
-          showToast(
-            autoAppendToMaster
-              ? `Scanned "${itemsToRun[0].fileName}" & added 1 row to Master Sheet!`
-              : `Scanned "${itemsToRun[0].fileName}" — review details below.`
-          );
+          if (warningCount > 0) {
+            showToast(
+              `Scanned "${itemsToRun[0].fileName}" with page-level warnings — check Extraction Notice below.`
+            );
+          } else {
+            showToast(
+              autoAppendToMaster
+                ? `Scanned "${itemsToRun[0].fileName}" & added 1 row to Master Sheet!`
+                : `Scanned "${itemsToRun[0].fileName}" — review details below.`
+            );
+          }
         } else {
           showToast(`Extraction failed for "${itemsToRun[0].fileName}" — see notice below or retry.`);
         }
@@ -2313,7 +2491,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         id: `batch-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         file,
         fileName: file.name,
-        fileSize: file.size >= 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(2)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`,
+        fileSize:
+          file.size >= 1024 * 1024
+            ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+            : `${Math.max(1, Math.round(file.size / 1024))} KB`,
         fileType: ext === 'pdf' ? 'PDF' : ext.toUpperCase(),
         status: 'queued',
         progress: 0,
@@ -2370,7 +2551,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   };
 
   const handleClearCompletedQueueItems = () => {
-    setBatchQueue((prev) => prev.filter((q) => q.status !== 'completed'));
+    setBatchQueue((prev) =>
+      prev.filter((q) => q.status !== 'completed' && q.status !== 'completed_with_warnings')
+    );
   };
 
   const handleClearAllQueueItems = () => {
@@ -4807,11 +4990,16 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                         Batch Invoice Upload &amp; File Processing Queue
                       </h3>
                       <span className="text-[11px] font-mono tabular-nums font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[var(--text-muted)] border border-[var(--border-color)]">
-                        {batchQueue.filter((q) => q.status === 'completed').length} / {batchQueue.length} Completed
+                        {
+                          batchQueue.filter(
+                            (q) => q.status === 'completed' || q.status === 'completed_with_warnings'
+                          ).length
+                        }{' '}
+                        / {batchQueue.length} Completed
                       </span>
                     </div>
                     <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                      Drop or select multiple PDF, JPG, or PNG invoices together. Track individual OCR &amp; GST extraction progress for every file in real time.
+                      Drop or select multiple PDF (up to 10 pages per file), JPG, or PNG invoices together. Track individual page-level OCR &amp; GST extraction progress in real time.
                     </p>
                   </div>
                 </div>
@@ -4854,7 +5042,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                       Retry Failed
                     </button>
                   )}
-                  {batchQueue.some((q) => q.status === 'completed') && (
+                  {batchQueue.some(
+                    (q) => q.status === 'completed' || q.status === 'completed_with_warnings'
+                  ) && (
                     <button
                       onClick={handleClearCompletedQueueItems}
                       disabled={isProcessing}
@@ -4909,13 +5099,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                       Drag &amp; drop multiple invoice PDFs or images here, or click to browse
                     </p>
                     <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                      Supports multi-select (.PDF, .JPG, .JPEG, .PNG up to 20 MB per file) • Auto-merges into Master Excel Sheet
+                      Supports multi-select (.PDF up to 10 pages, .JPG, .JPEG, .PNG up to 20 MB per file) • Auto-merges into Master Excel Sheet
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="text-[11px] font-mono tabular-nums px-2.5 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-color)] text-[var(--text-muted)] font-semibold">
-                    PDF • JPG • PNG
+                    PDF (1–10 Pages) • JPG • PNG
                   </span>
                 </div>
               </div>
@@ -4927,6 +5117,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   {(() => {
                     const totalFiles = batchQueue.length;
                     const completedFiles = batchQueue.filter((q) => q.status === 'completed').length;
+                    const warningFiles = batchQueue.filter(
+                      (q) => q.status === 'completed_with_warnings'
+                    ).length;
                     const processingFiles = batchQueue.filter((q) => q.status === 'processing').length;
                     const queuedFiles = batchQueue.filter((q) => q.status === 'queued').length;
                     const errorFiles = batchQueue.filter((q) => q.status === 'error').length;
@@ -4952,6 +5145,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                             <span className="text-emerald-500 font-mono tabular-nums font-semibold">
                               Done: {completedFiles}
                             </span>
+                            {warningFiles > 0 && (
+                              <span className="text-amber-500 font-mono tabular-nums font-semibold">
+                                Completed with Warnings: {warningFiles}
+                              </span>
+                            )}
                             {(processingFiles > 0 || queuedFiles > 0) && (
                               <span className="text-indigo-500 font-mono tabular-nums font-semibold">
                                 Active/Queued: {processingFiles + queuedFiles}
@@ -4970,7 +5168,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                                 Batch Total: ₹{batchTotalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </span>
                             )}
-                            {completedFiles > 0 && (
+                            {(completedFiles > 0 || warningFiles > 0) && (
                               <button
                                 onClick={() => setActiveTab('master_sheet')}
                                 className="text-xs font-bold text-indigo-500 hover:underline flex items-center gap-1 cursor-pointer"
@@ -4993,10 +5191,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   })()}
 
                   {/* Individual File Queue List */}
-                  <div className="max-h-[320px] overflow-y-auto space-y-2 pr-1">
+                  <div className="max-h-[380px] overflow-y-auto space-y-2 pr-1">
                     {batchQueue.map((item, idx) => {
                       const isItemScanning = item.status === 'processing';
                       const isItemDone = item.status === 'completed';
+                      const isItemWarning = item.status === 'completed_with_warnings';
                       const isItemError = item.status === 'error';
 
                       return (
@@ -5005,6 +5204,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                           className={`rounded-xl border p-3 transition-all ${
                             isItemScanning
                               ? 'border-indigo-500/50 bg-indigo-500/5'
+                              : isItemWarning
+                              ? 'border-amber-500/40 bg-amber-500/5'
                               : isItemDone
                               ? 'border-emerald-500/25 bg-[var(--bg-subtle)]/50'
                               : isItemError
@@ -5013,7 +5214,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                           }`}
                         >
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
                               <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] w-5 shrink-0">
                                 #{idx + 1}
                               </span>
@@ -5032,19 +5233,32 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                               <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] shrink-0">
                                 ({item.fileSize})
                               </span>
+                              {item.totalPages && item.totalPages > 1 && (
+                                <span className="text-[10px] font-mono tabular-nums font-bold px-2 py-0.5 rounded-md bg-[var(--bg-card)] border border-[var(--border-color)] text-indigo-500">
+                                  Page {item.currentPageNumber || item.totalPages} of {item.totalPages}
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">
                               {isItemScanning && (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-500">
                                   <RefreshCw className="w-3 h-3 animate-spin" />
-                                  Scanning
+                                  {item.pageStates?.some((p) => p.status === 'Retrying')
+                                    ? 'Retrying Page'
+                                    : 'Scanning'}
                                 </span>
                               )}
                               {isItemDone && (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-500">
                                   <CheckCircle2 className="w-3.5 h-3.5" />
                                   Completed
+                                </span>
+                              )}
+                              {isItemWarning && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-500">
+                                  <AlertTriangle className="w-3.5 h-3.5" />
+                                  Completed with Warnings
                                 </span>
                               )}
                               {isItemError && (
@@ -5063,7 +5277,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                                 {item.progress}%
                               </span>
 
-                              {isItemError && !isProcessing && (
+                              {(isItemError || isItemWarning) && !isProcessing && (
                                 <button
                                   onClick={() => handleRetryQueueItem(item.id)}
                                   className="px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-[11px] font-semibold border border-amber-500/20 cursor-pointer"
@@ -5091,6 +5305,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                               className={`h-full transition-all duration-300 ${
                                 isItemError
                                   ? 'bg-rose-500'
+                                  : isItemWarning
+                                  ? 'bg-amber-500'
                                   : isItemDone
                                   ? 'bg-emerald-500'
                                   : isItemScanning
@@ -5124,6 +5340,37 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                               </div>
                             )}
                           </div>
+
+                          {/* Page-by-Page Status Strip for Multipage PDFs */}
+                          {item.pageStates && item.pageStates.length > 1 && (
+                            <div className="mt-2 pt-2 border-t border-[var(--border-color)]/60 flex flex-wrap items-center gap-1.5">
+                              {item.pageStates.map((ps) => {
+                                const badgeTone =
+                                  ps.status === 'Completed'
+                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                                    : ps.status === 'Needs Review'
+                                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                                    : ps.status === 'Retrying'
+                                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40'
+                                    : ps.status === 'Failed'
+                                    ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                                    : ps.status === 'Processing'
+                                    ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/30'
+                                    : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border-color)]';
+                                return (
+                                  <span
+                                    key={ps.pageNumber}
+                                    title={ps.failureReason ? `Page ${ps.pageNumber}: ${ps.failureReason}` : `Page ${ps.pageNumber}: ${ps.status}`}
+                                    className={`text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-md border ${badgeTone}`}
+                                  >
+                                    P{ps.pageNumber}: {ps.status}
+                                    {ps.retryCount > 0 ? ` (Retry ${ps.retryCount})` : ''}
+                                    {ps.status === 'Failed' && ps.failureReason ? ` — ${ps.failureReason}` : ''}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -5132,25 +5379,38 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               )}
             </div>
 
-            {/* Interactive Scanning Progress Banner */}
+            {/* Interactive Scanning Progress Banner with Page-Level Progress & Recovery Strip */}
             {isProcessing && (
-              <div className="bg-[var(--bg-card)] rounded-2xl border-2 border-indigo-500/40 p-5 shadow-lg animate-pulse-glow">
+              <div className="bg-[var(--bg-card)] rounded-2xl border-2 border-indigo-500/40 p-5 shadow-lg animate-pulse-glow space-y-3">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div className="flex items-center gap-4">
                     <div className="w-12 h-12 rounded-2xl bg-indigo-600/15 border border-indigo-500/30 flex items-center justify-center text-indigo-500 shrink-0">
                       <RefreshCw className="w-6 h-6 animate-spin" />
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold uppercase tracking-wider text-indigo-500">
                           {batchStatusText || `Stage ${scanStepIndex + 1} of ${SCANNING_STEPS.length} (${ocrProgressPercent}%)`}
                         </span>
+                        {activeTotalPages > 1 && (
+                          <span className="text-[11px] font-mono tabular-nums font-bold px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-500 border border-indigo-500/25">
+                            Page {activeCurrentPageNumber} of {activeTotalPages} • {ocrProgressPercent}%
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-base font-bold mt-0.5">{SCANNING_STEPS[scanStepIndex]?.title}</h3>
                       <p className="text-xs text-[var(--text-muted)]">{SCANNING_STEPS[scanStepIndex]?.subtitle}</p>
                     </div>
                   </div>
                   <div className="w-full md:w-64">
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[var(--text-muted)] mb-1">
+                      <span>
+                        {activeTotalPages > 1
+                          ? `Page ${activeCurrentPageNumber} / ${activeTotalPages}`
+                          : 'Document Progress'}
+                      </span>
+                      <span className="font-bold text-indigo-500">{ocrProgressPercent}%</span>
+                    </div>
                     <div className="w-full h-2.5 bg-[var(--bg-subtle)] rounded-full overflow-hidden">
                       <div
                         className="h-full bg-gradient-to-r from-indigo-500 via-violet-500 to-emerald-500 transition-all duration-300"
@@ -5158,6 +5418,85 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                       />
                     </div>
                   </div>
+                </div>
+
+                {activePageStates.length > 0 && (
+                  <div className="pt-2.5 border-t border-[var(--border-color)] flex flex-wrap items-center gap-1.5">
+                    {activePageStates.map((ps) => {
+                      const tone =
+                        ps.status === 'Completed'
+                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                          : ps.status === 'Needs Review'
+                          ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                          : ps.status === 'Retrying'
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40'
+                          : ps.status === 'Failed'
+                          ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                          : ps.status === 'Processing'
+                          ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/30'
+                          : 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-color)]';
+                      return (
+                        <span
+                          key={ps.pageNumber}
+                          className={`text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-md border ${tone}`}
+                        >
+                          Page {ps.pageNumber}: {ps.status}
+                          {ps.retryCount > 0 ? ` (Retry ${ps.retryCount})` : ''}
+                          {ps.failureReason ? ` — ${ps.failureReason}` : ''}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Post-Scan Multipage Page-Level Status & Completed with Warnings Summary */}
+            {!isProcessing && activePageStates.length > 1 && (
+              <div
+                className={`rounded-2xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                  activeDocumentStatus === 'completed_with_warnings'
+                    ? 'border-amber-500/40 bg-amber-500/5'
+                    : 'border-emerald-500/25 bg-[var(--bg-card)]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-bold">
+                    Multipage PDF Result ({activePageStates.length} Pages):
+                  </span>
+                  {activeDocumentStatus === 'completed_with_warnings' ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 font-semibold">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Completed with Warnings
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Completed ({activePageStates.length}/{activePageStates.length} pages)
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activePageStates.map((ps) => {
+                    const tone =
+                      ps.status === 'Completed'
+                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                        : ps.status === 'Needs Review'
+                        ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                        : ps.status === 'Failed'
+                        ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-color)]';
+                    return (
+                      <span
+                        key={ps.pageNumber}
+                        title={ps.failureReason ? `Page ${ps.pageNumber}: ${ps.failureReason}` : `Page ${ps.pageNumber}: ${ps.status}`}
+                        className={`text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-md border ${tone}`}
+                      >
+                        Page {ps.pageNumber}: {ps.status}
+                        {ps.status === 'Failed' && ps.failureReason ? ` (${ps.failureReason})` : ''}
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
             )}

@@ -1967,7 +1967,7 @@ export const DETAILED_FEATURES_SPECS: DetailedFeatureSectionSpec[] = [
     whatCaNeedsToReview:
       'Handwritten notes, faded thermal ink, or regional Hindi product names on bills where the OCR confidence score is below 80%.',
     limitations:
-      'Extraction quality depends on document legibility and lighting; multi-page visual rendering processes up to 5 pages per scan pass.',
+      'Extraction quality depends on document legibility and lighting; multi-page PDF processing supports up to 10 pages per file with sequential page-level recovery.',
     linkHref: '/document-scanning-software',
     linkLabel: 'Explore Document Scanning & Bilingual OCR →',
   },
@@ -2135,8 +2135,8 @@ export const SECURITY_ARCHITECTURE_SECTIONS: Array<{
       'We maintain a strict, transparent distinction between how uploaded document files are processed during OCR and how extracted accounting records are stored in your workspace:',
     ],
     bullets: [
-      'In-Memory Cloud OCR Processing (/api/extract-document & /api/v1/extract): When the server is configured with a Gemini API key (GEMINI_API_KEY), rendered page images (up to 5 pages per scan pass) and extracted PDF text layers (up to 18,000 characters) are transmitted over HTTPS to the Google Gemini API (@google/genai) to extract structured JSON. The application server processes the file buffer in memory and does not write uploaded PDF/JPG binary files to server disk.',
-      'Local Browser OCR Fallback (PDF.js + Tesseract.js): When cloud extraction is unavailable, times out (11-second threshold), or when local re-scanning is triggered, OCR runs directly inside your browser using PDF.js coordinate extraction and a client-side Tesseract.js (eng+hin) WebAssembly worker.',
+      'In-Memory Cloud OCR Processing (/api/extract-document & /api/v1/extract): When the server is configured with a Gemini API key (GEMINI_API_KEY), rendered page images (up to 10 pages per PDF, processed sequentially one page at a time) and extracted PDF text layers (up to 18,000 characters) are transmitted over HTTPS to the Google Gemini API (@google/genai) to extract structured JSON. The application server processes the file buffer in memory and does not write uploaded PDF/JPG binary files to server disk.',
+      'Local Browser OCR Fallback (PDF.js + Tesseract.js): When cloud extraction is unavailable, times out (25-second per-page client request timeout), or when local re-scanning is triggered, OCR runs directly inside your browser using PDF.js coordinate extraction and a client-side Tesseract.js (eng+hin) WebAssembly worker.',
       'Persistent Workspace Storage (Firestore & Browser Storage): While raw uploaded binary files are not stored in a cloud file bucket, the extracted structured invoice records (Supplier Name, GSTIN, Invoice Number, Dates, Tax Amounts, Line Items, Audit Trail) and verbatim OCR text transcript (rawText / extractedText) ARE persistently stored in Google Cloud Firestore (when signed in) and in browser localStorage so your purchase register remains available across sessions until you delete it.',
     ],
   },
@@ -2202,7 +2202,7 @@ export const PRIVACY_POLICY_SECTIONS: Array<{
     title: '3. How Uploaded Invoice Files Are Processed (Cloud OCR vs. Local Fallback)',
     paragraphs: [
       'When you upload a PDF or image invoice for extraction, the binary file is read in your browser to render page previews and extract any embedded PDF text layer.',
-      'If cloud AI extraction is active on the server (/api/extract-document or /api/v1/extract), rendered page images (up to 5 pages) and extracted text are sent over HTTPS to the server, which forwards them to the Google Gemini API (@google/genai) and returns structured JSON. The server holds the upload buffer in memory only for the duration of the extraction request and does not store the raw PDF or image file on disk.',
+      'If cloud AI extraction is active on the server (/api/extract-document or /api/v1/extract), rendered page images (up to 10 pages per PDF, processed page by page) and extracted text are sent over HTTPS to the server, which forwards them to the Google Gemini API (@google/genai) and returns structured JSON. The server holds the upload buffer in memory only for the duration of the extraction request and does not store the raw PDF or image file on disk.',
       'If cloud AI extraction is unavailable or you use client-side re-scanning, OCR runs locally inside your browser using PDF.js and Tesseract.js (eng+hin) without transmitting the image to an external OCR API.',
     ],
   },

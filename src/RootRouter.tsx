@@ -2,7 +2,83 @@ import React, { Suspense, lazy, useCallback, useState } from 'react';
 import { isBlogRoutePath } from './blogData';
 import BlogRouteApp from './components/BlogRouteApp';
 
-const FullWorkspaceApp = lazy(() => import('./App'));
+const CHUNK_RELOAD_GUARD_KEY = 'casaarthi_chunk_reload_ts';
+
+function isDynamicImportError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('failed to fetch dynamically imported module') ||
+    lower.includes('importing a module script failed') ||
+    lower.includes('error loading dynamically imported module') ||
+    lower.includes('loading chunk') ||
+    lower.includes('chunkloaderror')
+  );
+}
+
+function tryGuardedReload(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const lastReloadRaw = window.sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY);
+    const lastReload = lastReloadRaw ? Number(lastReloadRaw) : 0;
+    const now = Date.now();
+    if (!Number.isFinite(lastReload) || now - lastReload > 30000) {
+      window.sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, String(now));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    // Ignore storage restriction errors in sandboxed iframes
+  }
+  return false;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    if (tryGuardedReload()) {
+      event.preventDefault();
+    }
+  });
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    const retryDelaysMs = [450, 1100, 2000];
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      try {
+        const mod = await importer();
+        if (typeof window !== 'undefined') {
+          try {
+            window.sessionStorage.removeItem(CHUNK_RELOAD_GUARD_KEY);
+          } catch {
+            // ignore
+          }
+        }
+        return mod;
+      } catch (err) {
+        lastError = err;
+        if (!isDynamicImportError(err)) {
+          throw err;
+        }
+        if (attempt < retryDelaysMs.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+        }
+      }
+    }
+
+    if (isDynamicImportError(lastError) && tryGuardedReload()) {
+      return new Promise<{ default: T }>(() => {});
+    }
+
+    throw lastError;
+  });
+}
+
+const FullWorkspaceApp = lazyWithRetry(() => import('./App'));
 
 interface AppLaunchOptions {
   openSignIn?: boolean;

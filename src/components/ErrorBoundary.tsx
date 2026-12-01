@@ -50,6 +50,13 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         isQuotaExceeded = true;
         friendlyMsg =
           'Cloud database daily quota has been temporarily reached. Please try again shortly.';
+      } else if (
+        lower.includes('failed to fetch dynamically imported module') ||
+        lower.includes('importing a module script failed') ||
+        lower.includes('loading chunk')
+      ) {
+        friendlyMsg =
+          'The workspace module could not finish loading because the connection was interrupted or a newer version was deployed. Click Reload Workspace to continue.';
       }
     }
 

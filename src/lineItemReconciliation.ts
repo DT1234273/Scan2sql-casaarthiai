@@ -1159,11 +1159,24 @@ export function reconstructLineItemsFromDocument(params: {
     if (tableItems.length > normalizedAiItems.length) {
       finalItems = [...normalizedAiItems];
       finalProvenance = [...normalizedAiProvenance];
-      const existingNames = new Set(normalizedAiItems.map((i) => i.itemName.toLowerCase().slice(0, 20)));
+      const buildRowDedupKey = (it: NoSQLBillItem, prov?: ReconstructedRowProvenance) =>
+        `${it.itemName.toLowerCase().trim()}::${it.taxableValue}::${it.lineTotal}::${prov?.pageNumber ?? ''}`;
+      const existingKeys = new Set(
+        normalizedAiItems.map((i, idx) => buildRowDedupKey(i, normalizedAiProvenance[idx]))
+      );
       for (let i = 0; i < tableItems.length; i++) {
         const tItem = tableItems[i];
-        const key = tItem.itemName.toLowerCase().slice(0, 20);
-        if (!existingNames.has(key)) {
+        const key = buildRowDedupKey(tItem, tableProvenance[i]);
+        const nameOnlyMatchOnSamePage = normalizedAiItems.some(
+          (aiIt, aiIdx) =>
+            aiIt.itemName.toLowerCase().trim() === tItem.itemName.toLowerCase().trim() &&
+            aiIt.lineTotal === tItem.lineTotal &&
+            (normalizedAiProvenance[aiIdx]?.pageNumber === undefined ||
+              tableProvenance[i]?.pageNumber === undefined ||
+              normalizedAiProvenance[aiIdx]?.pageNumber === tableProvenance[i]?.pageNumber)
+        );
+        if (!existingKeys.has(key) && !nameOnlyMatchOnSamePage) {
+          existingKeys.add(key);
           finalItems.push(tItem);
           finalProvenance.push({
             ...tableProvenance[i],
