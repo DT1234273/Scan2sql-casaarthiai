@@ -1082,20 +1082,45 @@ export function reconstructLineItemsFromDocument(params: {
         : detectedDiscountBasis;
       const uomConversion = parseExplicitUomConversion(itemName);
 
-      // Ground AI row against actual PDF/Tesseract line if available (row-level only, never fabricated)
-      const matchingSourceLine = itemName
-        ? sourceLines.find((sl) => {
-            const normLine = sl.text.toLowerCase();
-            const prefix = itemName.toLowerCase().slice(0, Math.min(24, itemName.length));
-            return prefix.length >= 4 && normLine.includes(prefix);
-          })
-        : undefined;
-
       const rawPage =
         typeof raw.pageNumber === 'number' && Number.isInteger(raw.pageNumber) && raw.pageNumber >= 1
           ? raw.pageNumber
           : undefined;
-      const resolvedPage = matchingSourceLine?.pageNumber ?? rawPage;
+
+      // Ground AI row against actual PDF/Tesseract/text line with page-aware precedence
+      // (row-level only; never allow a Page 1 prefix match to overwrite a known Page 2..10 provenance)
+      const matchingSourceLine = itemName
+        ? (() => {
+            const fullLower = itemName.toLowerCase().trim();
+            const prefix = fullLower.slice(0, Math.min(24, fullLower.length));
+            if (rawPage !== undefined) {
+              const exactOnPage = sourceLines.find(
+                (sl) => sl.pageNumber === rawPage && sl.text.toLowerCase().includes(fullLower)
+              );
+              if (exactOnPage) return exactOnPage;
+              const prefixOnPage = sourceLines.find(
+                (sl) =>
+                  sl.pageNumber === rawPage &&
+                  prefix.length >= 4 &&
+                  sl.text.toLowerCase().includes(prefix)
+              );
+              if (prefixOnPage) return prefixOnPage;
+            }
+            const exactAnyPage = sourceLines.find((sl) =>
+              sl.text.toLowerCase().includes(fullLower)
+            );
+            if (exactAnyPage) return exactAnyPage;
+            if (rawPage !== undefined) {
+              return undefined;
+            }
+            return sourceLines.find((sl) => {
+              const normLine = sl.text.toLowerCase();
+              return prefix.length >= 4 && normLine.includes(prefix);
+            });
+          })()
+        : undefined;
+
+      const resolvedPage = rawPage ?? matchingSourceLine?.pageNumber;
       if (resolvedPage !== undefined) pagesSet.add(resolvedPage);
 
       const item: NoSQLBillItem = {
@@ -1189,9 +1214,16 @@ export function reconstructLineItemsFromDocument(params: {
       );
     } else {
       // Enrich AI rows with real PDF/Tesseract coordinate provenance & wrapped description if AI truncated it
+      // Only pair table row i with AI row i when their page numbers are compatible (never cross-contaminate pages).
       finalItems = normalizedAiItems.map((aiItem, i) => {
         const matchedTable = tableItems[i];
-        if (!matchedTable) return aiItem;
+        const aiProv = normalizedAiProvenance[i];
+        const tProv = tableProvenance[i];
+        const pageCompatible =
+          aiProv?.pageNumber === undefined ||
+          tProv?.pageNumber === undefined ||
+          aiProv.pageNumber === tProv.pageNumber;
+        if (!matchedTable || !pageCompatible) return aiItem;
         return {
           ...aiItem,
           grossAmount: aiItem.grossAmount ?? matchedTable.grossAmount,
@@ -1202,17 +1234,22 @@ export function reconstructLineItemsFromDocument(params: {
       });
       finalProvenance = normalizedAiProvenance.map((prov, i) => {
         const tProv = tableProvenance[i];
-        if (!prov.boundingBox && tProv?.boundingBox) {
+        const pageCompatible =
+          prov.pageNumber === undefined ||
+          tProv?.pageNumber === undefined ||
+          prov.pageNumber === tProv.pageNumber;
+        if (!prov.boundingBox && tProv?.boundingBox && pageCompatible) {
+          const mergedPage = prov.pageNumber ?? tProv.pageNumber;
           return {
             ...prov,
             sourceLayer: tProv.sourceLayer,
-            pageNumber: tProv.pageNumber ?? prov.pageNumber,
+            ...(mergedPage !== undefined ? { pageNumber: mergedPage } : {}),
             boundingBox: tProv.boundingBox,
             evidenceSnippet: tProv.evidenceSnippet ?? prov.evidenceSnippet,
             rawLines: tProv.rawLines.length > 0 ? tProv.rawLines : prov.rawLines,
             evidenceVerification: tProv.evidenceVerification,
             wrappedLineCount: tProv.wrappedLineCount,
-            isPageContinuation: tProv.isPageContinuation,
+            isPageContinuation: Boolean(mergedPage && mergedPage > 1),
           };
         }
         return prov;

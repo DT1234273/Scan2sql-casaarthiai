@@ -549,84 +549,27 @@ export async function processMultipagePdfDocument(
     const hasSufficientEmbeddedText = isEmbeddedPageTextSufficient(embeddedText);
 
     if (hasSufficientEmbeddedText) {
-      // Embedded text is high quality — no page image needs to be rendered for OCR.
-      const reqPayloadBytes = measureExtractRequestPayloadBytes({
-        images: [],
-        embeddedText,
-        fileName: options.fileName,
-      });
-      pageState.requestPayloadBytes = reqPayloadBytes;
-      maxRequestPayloadBytes = Math.max(maxRequestPayloadBytes, reqPayloadBytes);
-
-      let aiData: Record<string, unknown> | undefined;
-      if (reqPayloadBytes <= maxRestPayloadBytes) {
-        pageState.attemptCount = 1;
-        emitMonotonicProgress(
-          pageNum,
-          pageBandMid,
-          `Page ${pageNum} of ${totalPages}: Structuring digital PDF text layer...`
-        );
-        let cloudRes = await options.callCloudOcrForPage({
-          pageNumber: pageNum,
-          totalPages,
-          embeddedText,
-          fileName: options.fileName,
-          timeoutMs: perPageTimeoutMs,
-          requestPayloadBytes: reqPayloadBytes,
-        });
-
-        if (
-          !cloudRes.success &&
-          isTransientPageOcrFailure(cloudRes.fallbackReason, cloudRes.httpStatus)
-        ) {
-          pageState.status = 'Retrying';
-          pageState.retryCount = 1;
-          pageState.retryReason = String(cloudRes.fallbackReason || `HTTP_${cloudRes.httpStatus || 503}`);
-          emitMonotonicProgress(
-            pageNum,
-            pageBandMid,
-            `Page ${pageNum} of ${totalPages}: Retrying after transient ${pageState.retryReason} (attempt 2 of 2)...`
-          );
-          if (retryDelayMs > 0) {
-            await new Promise((r) => setTimeout(r, retryDelayMs));
-          }
-          pageState.attemptCount = 2;
-          cloudRes = await options.callCloudOcrForPage({
-            pageNumber: pageNum,
-            totalPages,
-            embeddedText,
-            fileName: options.fileName,
-            timeoutMs: perPageTimeoutMs,
-            requestPayloadBytes: reqPayloadBytes,
-          });
-        }
-
-        if (cloudRes.success && cloudRes.data) {
-          aiData = cloudRes.data;
-        }
-      }
-
-      const aiText = aiData && typeof aiData.exactRawText === 'string' ? aiData.exactRawText.trim() : '';
-      const finalPageText = embeddedText.length >= aiText.length ? embeddedText : aiText;
-
+      // Embedded text meets the existing >= 25-char quality check.
+      // Retain embedded text locally without rendering a page image or calling Cloud Vision OCR.
       pageState.status = 'Completed';
       pageState.source = 'embedded_pdf_text';
-      pageState.extractedCharCount = finalPageText.length;
+      pageState.attemptCount = 1;
+      pageState.requestPayloadBytes = 0;
+      pageState.extractedCharCount = embeddedText.length;
       pageState.latencyMs = Math.max(1, Date.now() - pageStartMs);
       perPageLatenciesMs[pageNum] = pageState.latencyMs;
 
       orderedPages.push({
         pageNumber: pageNum,
         state: { ...pageState },
-        text: finalPageText,
+        text: embeddedText,
         pdfPageEvidence: embeddedEvidence,
-        aiData,
       });
 
       emitMonotonicProgress(
         pageNum,
         pageBandDone,
-        `Page ${pageNum} of ${totalPages}: Completed via embedded PDF text (${finalPageText.length} chars).`
+        `Page ${pageNum} of ${totalPages}: Completed via embedded PDF text (${embeddedText.length} chars).`
       );
       continue;
     }
@@ -658,7 +601,6 @@ export async function processMultipagePdfDocument(
         fileName: options.fileName,
       });
       pageState.requestPayloadBytes = reqPayloadBytes;
-      maxRequestPayloadBytes = Math.max(maxRequestPayloadBytes, reqPayloadBytes);
 
       // Step 3 & 7.13: Enforce existing 15 MB REST request body limit per page request
       if (reqPayloadBytes > maxRestPayloadBytes) {
@@ -680,6 +622,8 @@ export async function processMultipagePdfDocument(
         emitMonotonicProgress(pageNum, pageBandDone, `Page ${pageNum} of ${totalPages}: Failed (${limitMsg})`);
         continue;
       }
+
+      maxRequestPayloadBytes = Math.max(maxRequestPayloadBytes, reqPayloadBytes);
 
       // Step 5: Send individual page to Gemini Vision extraction endpoint (25s timeout)
       pageState.attemptCount = 1;
