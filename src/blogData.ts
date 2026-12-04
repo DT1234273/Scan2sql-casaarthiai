@@ -45,44 +45,69 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
   {
     slug: 'how-to-import-purchase-invoices-into-tallyprime-from-pdf',
     path: '/blog/how-to-import-purchase-invoices-into-tallyprime-from-pdf',
-    title: 'How to Import Purchase Invoices into TallyPrime from PDF',
-    metaTitle: 'Import PDF Purchase Invoices to TallyPrime | CA Saarthi AI',
+    title: 'How to Import Purchase Invoices into TallyPrime from PDF (XML Guide)',
+    metaTitle: 'How to Import PDF Purchase Invoices into TallyPrime (XML) | CA Saarthi AI',
     metaDescription:
-      'Step-by-step guide for Indian CA firms on converting PDF purchase bills into TallyPrime XML vouchers with GST ledger mapping and party auto-creation.',
+      'Step-by-step guide to converting PDF purchase invoices into TallyPrime XML vouchers (Alt + O > Import > Vouchers) with GST ledger mapping, Credit Note reversal signs, and pre-export validation.',
     category: 'TallyPrime Automation',
-    readTime: '7 min read',
+    readTime: '9 min read',
     publishedDate: '2026-11-02',
+    modifiedDate: '2026-12-03',
     summary:
-      'Learn how to extract structured GST data from PDF purchase invoices, validate GSTINs and tax splits, and import vouchers directly into TallyPrime using XML.',
+      'Learn how to extract structured GST data from PDF purchase invoices, validate 15-character GSTINs and tax splits, understand downloadable XML vs. local Tally connectors, and import vouchers cleanly into TallyPrime using Alt + O > Import > Vouchers.',
     keyTakeaways: [
-      'TallyPrime natively imports vouchers wrapped in the standard ENVELOPE > IMPORTDATA > Vouchers XML schema.',
-      'Always map your exact Purchase, Input CGST, Input SGST, Input IGST, and Round-Off ledger names before generating XML.',
-      'Enable automatic party ledger creation in XML so new suppliers under Sundry Creditors do not block voucher import.',
+      'TallyPrime natively imports vouchers wrapped in the standard ENVELOPE > IMPORTDATA > Vouchers XML schema via Alt + O (Import) > Vouchers.',
+      'CA Saarthi AI generates downloadable TallyPrime XML files in the browser after a Pre-Export Validation check—it does not require installing a background Windows connector on Tally port 9000.',
+      'Map your exact Purchase, Input CGST, Input SGST, Input IGST, Freight/Other Charges, and Round-Off ledger names per client workspace before generating XML.',
+      'Enable optional automatic party ledger creation so new suppliers under Sundry Creditors (with PARTYGSTIN and LEDSTATENAME) are created in the same XML import pass.',
     ],
     sections: [
       {
         heading: '1. Why Typing PDF Purchase Bills into TallyPrime Takes Too Long',
         paragraphs: [
-          'For Indian Chartered Accountants and bookkeeping teams, recording purchase vouchers in TallyPrime is a monthly marathon. Clients send invoices as ERP PDFs, scanned multi-page statements, or mobile camera photos. Entering each bill manually requires checking whether the supplier ledger exists, verifying the 15-character GSTIN, entering the supplier invoice number and date in the Reference field, and splitting taxable values and CGST/SGST/IGST ledgers.',
-          'When a single typo occurs in a ledger name or tax calculation, either Tally rejects the entry or your GSTR-3B working papers go out of sync with GSTR-2B.',
+          'For Indian Chartered Accountants and bookkeeping teams, recording purchase vouchers (F9) in TallyPrime is a monthly bottleneck. Clients send invoices as digital ERP PDFs, scanned multi-page PDF statements (up to 10 pages per file), or mobile camera photos. Entering each bill manually requires checking whether the supplier ledger exists under Sundry Creditors, verifying the 15-character GSTIN and Mod-36 checksum, typing the supplier invoice number and date in the Supplier Invoice No / Reference fields, and splitting taxable values across CGST, SGST, IGST, Cess, and Round-Off ledgers.',
+          'When a single typo occurs in a ledger name, GSTIN, or tax calculation, either TallyPrime rejects the entry during import or your GSTR-3B working papers drift out of sync with GSTR-2B.',
         ],
       },
       {
-        heading: '2. Understanding TallyPrime’s XML Voucher Import Structure',
+        heading: '2. Downloadable TallyPrime XML vs. Direct Local Tally Connector Sync',
         paragraphs: [
-          'TallyPrime includes a built-in XML import engine accessible via Alt + O (Import) > Vouchers. A valid purchase voucher XML file uses `<ENVELOPE>` containing `<HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>` and `<BODY><IMPORTDATA>`. Inside `<REQUESTDESC>`, `<REPORTNAME>Vouchers</REPORTNAME>` and `<SVCURRENTCOMPANY>` tell Tally which company should receive the vouchers.',
-          'Each invoice is represented as a `<VOUCHER VCHTYPE="Purchase" ACTION="Create">` node with `<DATE>` in `YYYYMMDD` format, `<VOUCHERNUMBER>`, `<REFERENCE>`, `<PARTYLEDGERNAME>`, `<PARTYGSTIN>`, and `<ALLLEDGERENTRIES.LIST>`. Crucially, Tally XML requires strict sign and `ISDEEMEDPOSITIVE` conventions: the Supplier Credit entry uses `<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>` with a positive amount, while the Purchase and Input GST Debit entries use `<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>` with negative amounts.',
+          'Accounting tools integrate with TallyPrime in one of two ways: (a) a background desktop connector utility that talks directly to a running Tally instance over HTTP ODBC/XML port 9000, or (b) generating a standards-compliant Tally XML voucher file that the accountant imports via TallyPrime’s built-in Alt + O > Import > Vouchers menu.',
+          'CA Saarthi AI uses the downloadable XML file workflow (`generateTallyPrimeXml`). For CA firms managing multiple client companies, this provides an explicit human audit boundary: your review team inspects the Pre-Export Validation screen, downloads the `.xml` file (`CASaarthiAI_TallyPrime_Vouchers_YYYY-MM-DD.xml`), opens the target client company in TallyPrime, and imports the verified batch without exposing local Tally ports or allowing unreviewed background pushes into client books.',
+        ],
+      },
+      {
+        heading: '3. Inside TallyPrime’s XML Voucher Import Structure & Sign Conventions',
+        paragraphs: [
+          'A valid TallyPrime voucher import file uses `<ENVELOPE>` containing `<HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>` and `<BODY><IMPORTDATA>`. Inside `<REQUESTDESC>`, `<REPORTNAME>Vouchers</REPORTNAME>` and `<STATICVARIABLES><SVCURRENTCOMPANY>` tell TallyPrime which open company receives the vouchers.',
+          'Each bill is emitted inside `<TALLYMESSAGE xmlns:UDF="TallyUDF">` as `<VOUCHER VCHTYPE="Purchase" ACTION="Create" OBJVIEW="Accounting Voucher View">` (or `VCHTYPE="Credit Note"` / `"Debit Note"` when detected) in accounting voucher mode (`<ISINVOICE>No</ISINVOICE>`). Dates (`<DATE>`, `<EFFECTIVEDATE>`, `<REFERENCEDATE>`) are formatted strictly as `YYYYMMDD`.',
+          'Crucially, Tally XML enforces strict `ISDEEMEDPOSITIVE` and sign conventions so every voucher balances to zero: on a regular Purchase voucher, the Party Credit entry uses `<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>` with a positive amount (`11800.00`) and a `<BILLALLOCATIONS.LIST>` New Ref node for bill-wise tracking, whereas the Purchase Account, Input CGST, Input SGST, Input IGST, Input GST Cess, and Freight & Other Charges Debit entries use `<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>` with negative amounts (`-10000.00`, `-900.00`, `-900.00`). On a Credit Note reversal, CA Saarthi AI automatically flips the signs (`partyIsDebit = true`, `taxIsDebit = false`) so the Credit Note balances in TallyPrime.',
         ],
         checklist: [
-          'Ensure dates are formatted strictly as YYYYMMDD (e.g. 20261031).',
-          'Escape special XML characters (&amp;, &lt;, &gt;, &quot;, &apos;) in supplier names like "M/s Shah & Sons".',
-          'Include a Round-Off ledger entry whenever Taxable + GST differs from Grand Total by paise.',
+          'Ensure dates are formatted strictly as YYYYMMDD (e.g. 20261115 for 15-Nov-2026).',
+          'Escape XML special characters (&amp;, &lt;, &gt;, &quot;, &apos;) in supplier names such as "M/s Shah & Sons".',
+          'Include an automatic Round-Off ledger entry whenever Net Taxable + GST + Cess + Other Charges differs from Grand Total by ₹0.01 or more.',
+          'Keep `<SVCURRENTCOMPANY>` aligned with the exact company name open in TallyPrime.',
         ],
       },
       {
-        heading: '3. Step-by-Step Workflow in CA Saarthi AI',
+        heading: '4. Step-by-Step PDF-to-TallyPrime Workflow in CA Saarthi AI',
         paragraphs: [
-          'In CA Saarthi AI, upload your PDF invoices in the Scanner or Batch Queue tab. Next, open Tally Settings in the Master Sheet export menu to confirm your Tally Company Name and ledger names. Click "Export to Tally (XML)" to run the pre-export validation check, resolve or skip any blocked bills, and download the `.xml` file ready for TallyPrime.',
+          'Step 1 — Select Client Workspace & Upload PDFs: Choose your client profile in the header, then drop single or batch PDF invoices (up to 10 pages per PDF, 20 MB max upload size) into the Scanner or Batch Queue.',
+          'Step 2 — Side-by-Side GST & Line-Item Review: Verify the extracted Seller GSTIN (checked against 37 state codes and Mod-36 checksum), invoice number, date, line items, and tax math. If a PDF contains multiple distinct invoices, an unresolved e-invoice QR/OCR mismatch, or an ambiguous page boundary, CA Saarthi AI blocks persistence until reviewed so combined or mismatched records never enter your Tally export.',
+          'Step 3 — Configure Tally Ledger Mapping: In the Merged Excel Sheet tab, click "Export to Tally (XML)" and open the Tally Settings tab. Confirm your Tally Company Name, Purchase Ledger (`Purchase Account`), CGST (`Input CGST`), SGST (`Input SGST`), IGST (`Input IGST`), and Round-Off (`Round Off`) ledger names, and keep "Auto-create missing Supplier Party Ledgers under Sundry Creditors" checked if new vendors appear in the batch.',
+          'Step 4 — Run Pre-Export Validation & Import in TallyPrime: The Pre-Export Validation gate checks every bill for missing invoice numbers, unrecognized dates, invalid Seller GSTINs, Grand Total <= 0 (for non-Credit Notes), tax math variance > ₹2.00, or unapproved status when "Only Approved bills" is enabled. Fix or skip any blocked bills, download the `.xml` file, open TallyPrime, press Alt + O (Import) > Vouchers, and select the downloaded XML file.',
+        ],
+      },
+      {
+        heading: '5. Known Limitations & Practical Troubleshooting in TallyPrime',
+        paragraphs: [
+          'Before importing into a live client company, always take a Tally company backup or test in a dummy company first. Keep these technical boundaries in mind:',
+        ],
+        checklist: [
+          'Accounting Voucher View vs. Item Invoice View: Generated XML posts ledger-level accounting vouchers (`<ISINVOICE>No</ISINVOICE>`) with item descriptions summarized in `<NARRATION>`, rather than creating stock item masters in Tally inventory.',
+          'Ledger Name Matching: If "Auto-create missing Supplier Party Ledgers" is turned off, every supplier name and tax ledger in the XML must already exist in TallyPrime with the exact spelling.',
+          'Duplicate Voucher Imports: Importing the same XML file twice into TallyPrime can create duplicate vouchers unless voucher numbering/reference checks are configured in Tally.',
         ],
       },
     ],
@@ -92,57 +117,103 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
         answer:
           'CA Saarthi AI automatically escapes all XML special characters (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) so TallyPrime parses the XML without syntax errors.',
       },
+      {
+        question: 'Does CA Saarthi AI connect directly to TallyPrime over port 9000 or generate an XML file?',
+        answer:
+          'CA Saarthi AI generates a downloadable TallyPrime XML file after running a pre-export validation check. You import that file directly into TallyPrime using Alt + O > Import > Vouchers.',
+      },
+      {
+        question: 'How does the XML handle Credit Notes and GST Compensation Cess?',
+        answer:
+          'Credit Notes automatically emit VCHTYPE="Credit Note" with reversed Debit/Credit signs (`ISDEEMEDPOSITIVE`), and bills containing line-item Cess include an "Input GST Cess" ledger entry under Duties & Taxes.',
+      },
     ],
   },
   {
     slug: 'gstr-2b-reconciliation-in-excel-step-by-step',
     path: '/blog/gstr-2b-reconciliation-in-excel-step-by-step',
-    title: 'GSTR-2B Reconciliation in Excel: Step by Step',
-    metaTitle: 'GSTR-2B Reconciliation in Excel: Step-by-Step',
+    title: 'GSTR-2B Reconciliation in Excel: Step-by-Step 2B vs Books Guide for CA Firms',
+    metaTitle: 'GSTR-2B Reconciliation in Excel (2B vs Books Utility) | CA Saarthi AI',
     metaDescription:
-      'Complete step-by-step guide to reconciling your purchase register with GST portal GSTR-2B JSON and Excel files to protect Input Tax Credit. Read guide.',
+      'Reconcile GSTR-2B with purchase books in Excel step by step. Match portal JSON or Excel files, resolve invoice format mismatches, and export a 7-sheet working paper.',
     category: 'GST Reconciliation',
-    readTime: '8 min read',
+    readTime: '10 min read',
     publishedDate: '2026-11-03',
-    modifiedDate: '2026-11-27',
+    modifiedDate: '2026-12-03',
     summary:
-      'A practical guide for CA firms on matching purchase books against GSTR-2B, handling invoice number formatting differences, and exporting a 7-sheet reconciliation workbook.',
+      'A practical guide for Indian Chartered Accountants and GST practitioners on reconciling GSTR-2B vs purchase books in Excel, understanding why raw VLOOKUP formulas fail on supplier invoice numbers, resolving 6 mismatch categories, and exporting a 7-sheet Excel working paper.',
     keyTakeaways: [
-      'Normalize invoice numbers by stripping spaces, slashes, hyphens, and leading zeros before comparing Books vs GSTR-2B.',
-      'Use a ₹1 to ₹2 rounding tolerance so paise differences do not hide genuine matches.',
-      'Separate discrepancies into actionable buckets: In Books but Not in GSTR-2B (follow up with vendor) vs In GSTR-2B but Not in Books (review unbooked bill).',
+      'Normalize invoice numbers by stripping spaces, slashes, hyphens, and leading zeros before comparing Purchase Books vs. GSTR-2B.',
+      'Use a configurable rupee rounding tolerance (default ₹1.00) so minor paise differences do not hide genuine matches.',
+      'Separate discrepancies into 6 actionable statuses: Matched, Amount Mismatch, Date Mismatch, Invoice Number Mismatch (Probable), In Books but Not in GSTR-2B, and In GSTR-2B but Not in Books.',
+      'Download a structured 7-sheet `.xlsx` working paper (`Summary`, `Matched`, `Amount_Mismatch`, `Date_Mismatch`, `Inv_No_Mismatch`, `In_Books_Not_2B`, `In_2B_Not_Books`) with exact 19-column side-by-side variance rows.',
     ],
     sections: [
       {
-        heading: '1. Why GSTR-2B Reconciliation Is Critical Before Filing GSTR-3B',
+        heading: '1. Why GSTR-2B vs. Purchase Books Reconciliation Is Essential Before Filing GSTR-3B',
         paragraphs: [
-          'Under Section 16(2)(aa) of the CGST Act read with Rule 36(4), Input Tax Credit (ITC) can only be availed when the supplier has furnished the invoice in their GSTR-1/IFF and the details are communicated in the recipient’s GSTR-2B statement.',
-          'On the GST Portal, a Form GST DRC-01C intimation is issued when the difference between ITC available as per GSTR-2B and ITC claimed in GSTR-3B/3BQ exceeds the prescribed limit. When such an intimation is received, the taxpayer must submit a response in Part B. As explained by the GST Portal, failure to submit the Part B response can restrict filing of GSTR-1/IFF for the subsequent tax period. Not every unmatched invoice or reconciliation difference automatically triggers DRC-01C, and receiving an intimation does not automatically establish fraud or impose an automatic penalty—it is a return-compliance intimation requiring reconciliation and a Part B explanation or payment where applicable. Conversely, failing to spot invoices present in GSTR-2B but missing from your client’s purchase books can leave eligible ITC unrecorded.',
+          'Under Section 16(2)(aa) of the CGST Act read with Rule 36(4) of the CGST Rules, Input Tax Credit (ITC) can only be availed when the supplier has furnished the invoice or debit note in their GSTR-1 / IFF and the details have been communicated to the recipient in Form GSTR-2B.',
+          'On the GST Portal, an automated return-compliance intimation in Form GST DRC-01C is generated when the ITC claimed in Form GSTR-3B / 3BQ exceeds the ITC available in Form GSTR-2B beyond the prescribed threshold. When DRC-01C is issued, the taxpayer must file a response in Part B explaining the difference or paying the excess ITC via DRC-03; as documented by the GST Portal, failure to file Part B of DRC-01C restricts filing of subsequent GSTR-1 / IFF returns. Reconciling GSTR-2B with your purchase books every month prevents accidental excess ITC claims while ensuring eligible supplier invoices present in GSTR-2B are not missed in your books.',
         ],
         externalSources: [
           {
-            label: 'GST Portal guide to DRC-01C return compliance',
+            label: 'GST Portal Manual: Return Compliance — ITC Mismatch (DRC-01C)',
             url: 'https://tutorial.gst.gov.in/userguide/returns/Manual_Return_Compliance_ITC.htm',
             sourceName: 'Official GST Portal (tutorial.gst.gov.in)',
+          },
+          {
+            label: 'GST Portal Advisory & FAQs on Form GSTR-2B Auto-Drafted ITC Statement',
+            url: 'https://tutorial.gst.gov.in/userguide/returns/index.htm',
+            sourceName: 'Goods and Services Tax Portal (gst.gov.in)',
           },
         ],
       },
       {
-        heading: '2. Why Standard Excel VLOOKUPs Fail on GSTR-2B Data',
+        heading: '2. Difference Between GSTR-2B, Purchase Register, and Books of Account',
         paragraphs: [
-          'When you run a simple exact-match VLOOKUP on `GSTIN + Invoice Number` in Excel, valid invoices can still appear unmatched because of different invoice-number formats, leading zeros, punctuation and spacing differences, supplier GSTIN inconsistencies, invoice-date and tax-value discrepancies, and different data formats between purchase registers and GSTR-2B. For example, a printed bill might read `Bill No: 00458/26-27`, whereas the supplier uploaded `458` or `458-26/27` in GSTR-1.',
+          'Before starting reconciliation in Excel, article assistants and client accountants should distinguish the three records involved in monthly GST working papers:',
         ],
         checklist: [
-          'Step 1: Normalize both Books and 2B invoice numbers (uppercase, strip punctuation and leading zeros).',
-          'Step 2: Match on Supplier GSTIN + Normalized Invoice Number and compare Taxable Value and Tax within a ₹1 tolerance.',
-          'Step 3: Run a second pass on remaining unmatched items matching Supplier GSTIN + Invoice Date + Amount to catch probable invoice number typos.',
-          'Step 4: Classify remaining items into "In Books but Not in GSTR-2B" and "In GSTR-2B but Not in Books".',
+          'Form GSTR-2B (Portal Statement): A static, month-wise auto-drafted ITC statement generated by the GST Portal (typically on the 14th of the following month) from your suppliers’ filed GSTR-1, IFF, GSTR-5, and GSTR-6 returns. It indicates whether ITC is Available (YES/NO) and whether Reverse Charge applies.',
+          'Purchase Register (Invoice-Wise Working Sheet): The structured invoice-by-invoice schedule of B2B purchase bills and credit notes for the tax period—containing Supplier GSTIN, Invoice No, Invoice Date, Taxable Value, IGST, CGST, SGST, and Total Invoice Value. In CA Saarthi AI, you can build this register by scanning PDF/image bills via OCR or by importing an existing Excel register.',
+          'Books of Account (TallyPrime / ERP Ledgers): The double-entry accounting ledgers (Purchase Accounts, Input CGST/SGST/IGST, and Sundry Creditors) where vouchers are posted. An invoice may exist in physical folders or GSTR-2B without yet being booked in Tally, or it may be booked in Tally under a slightly different voucher date or truncated reference number.',
         ],
       },
       {
-        heading: '3. Generating the 7-Sheet Excel Working Paper in CA Saarthi AI',
+        heading: '3. Why Standard Excel VLOOKUP and XLOOKUP Formulas Break on GSTR-2B Data',
         paragraphs: [
-          'Instead of building complex macros every month, open the GSTR-2B Reconciliation tab in CA Saarthi AI, upload your portal GSTR-2B JSON or Excel file, review the 6 status classifications (Matched, Amount Mismatch, Date Mismatch, Invoice Number Mismatch [Probable], In Books but Not in GSTR-2B, and In GSTR-2B but Not in Books), add audit notes, and click "Export Reconciliation Excel" to download a 7-sheet workbook containing Summary plus 6 status worksheets: Matched, Amount_Mismatch, Date_Mismatch, Inv_No_Mismatch, In_Books_Not_2B, and In_2B_Not_Books.',
+          'When CA teams run a simple exact-match `VLOOKUP` or `XLOOKUP` on `Supplier GSTIN + Invoice Number` in Excel, a large share of genuinely matching invoices fail to match because suppliers format invoice numbers differently when filing GSTR-1 than what appears on the printed PDF bill:',
+          'For example, a printed tax invoice may show `INV/2026-27/00458`, whereas the supplier’s accountant uploaded `458` or `INV-26-27-458` in GSTR-1. Similarly, ₹0.40 rounding differences between line-item tax sums and portal totals cause rigid spreadsheet equality checks to mark valid bills as mismatched.',
+        ],
+        checklist: [
+          'Pass 1 — Exact GSTIN + Normalized Invoice Number: Convert both Books and GSTR-2B invoice numbers to uppercase and strip spaces, slashes (/), hyphens (-), and leading zeros (`normalizeInvoiceNoForRecon`), then compare Taxable Value, Total GST, and Invoice Value within a configurable rupee tolerance (default ₹1.00).',
+          'Pass 2 — Fuzzy Fallback on Supplier GSTIN + Amount + Date: For remaining unmatched rows from the same 15-character Supplier GSTIN, check whether Taxable Value or Grand Total matches within tolerance (`max(tolerance, ₹2.00)`) on the same normalized date (`YYYY-MM-DD`) to catch probable invoice-number typos (`INVOICE_NO_MISMATCH`).',
+          'Pass 3 — Unmatched Bucket Segregation: Classify remaining unmatched book bills as `IN_BOOKS_NOT_2B` (ITC at risk—follow up with vendor) and remaining unmatched portal records as `IN_2B_NOT_BOOKS` (verify if bill is unbooked or belongs to another branch/period).',
+        ],
+      },
+      {
+        heading: '4. Common GSTR-2B vs. Books Mismatch Cases & Practical CA Resolution',
+        paragraphs: [
+          'Every reconciliation row in CA Saarthi AI falls into one of 6 deterministic status buckets, each requiring a specific accounting or compliance action before filing GSTR-3B:',
+        ],
+        checklist: [
+          '1. Matched (`MATCHED`): Supplier GSTIN, normalized Invoice Number, Invoice Date, Taxable Value, and GST match within your rupee tolerance. Action: Claim eligible ITC in GSTR-3B Table 4(A)(5).',
+          '2. Amount Mismatch (`AMOUNT_MISMATCH`): GSTIN and Invoice Number match, but Taxable Value, GST, or Grand Total differs by more than the configured tolerance (e.g., supplier uploaded pre-discount value or omitted a credit adjustment). Action: Claim only the lower/verified eligible amount, record an Audit Note, and ask the supplier to issue an amendment or credit/debit note.',
+          '3. Date Mismatch (`DATE_MISMATCH`): GSTIN, Invoice Number, and amounts match within tolerance, but the Books date differs from the portal GSTR-2B invoice date (often due to booking the goods-receipt date instead of the printed invoice date). Action: Update the voucher reference date in your books and mark as verified.',
+          '4. Invoice Number Mismatch — Probable (`INVOICE_NO_MISMATCH`): Same Supplier GSTIN, same date, and matching invoice amount within tolerance, but the invoice number string differs (e.g., `BILL-104` vs `26-27/104`). Action: Inspect side-by-side in the working sheet and click "Force Match" with a CA audit note once confirmed.',
+          '5. In Books but Not in GSTR-2B (`IN_BOOKS_NOT_2B`): Purchase bill is recorded in your books, but the supplier has not filed GSTR-1/IFF or filed after the 2B cutoff date. Action: Treat as ITC at Risk—defer claiming ITC until it reflects in a subsequent GSTR-2B statement and follow up with the supplier.',
+          '6. In GSTR-2B but Not in Books (`IN_2B_NOT_BOOKS`): Invoice appears in the client’s GSTR-2B portal download, but no corresponding bill exists in the purchase register. Action: Check with the client for missing physical/email bills; if genuine business purchase and goods/services were received, book the voucher via PDF OCR before claiming ITC.',
+        ],
+      },
+      {
+        heading: '5. Inside the 7-Sheet GSTR-2B Reconciliation Excel Workbook (.XLSX)',
+        paragraphs: [
+          'In the CA Saarthi AI workspace, open the "GSTR-2B Reconciliation (JSON / Excel)" tab. You can upload your official GST portal GSTR-2B `.json` file (`docdata.b2b` structure) or portal `.xlsx` / `.xls` workbook—or click "Simulate 2B from Current Books" to test the workflow immediately with a realistic synthetic dataset.',
+          'When you click "Export Multi-Sheet Report (.xlsx)" (`exportReconciliationReportToExcel`), CA Saarthi AI generates and downloads `CASaarthiAI_GSTR2B_Reconciliation_<ClientName>.xlsx` containing 7 structured worksheets:',
+        ],
+        checklist: [
+          'Sheet 1 — `Summary`: Client Name, Total Invoices Evaluated, Total ITC as per Books, Total ITC as per GSTR-2B Portal, Eligible ITC in GSTR-2B, ITC at Risk (In Books Not in 2B + Excess Tax), and count + rupee value breakdown across all 6 status categories.',
+          'Sheets 2 to 7 — `Matched`, `Amount_Mismatch`, `Date_Mismatch`, `Inv_No_Mismatch`, `In_Books_Not_2B`, and `In_2B_Not_Books`: Six status-specific tabs, each formatted with 19 audit columns: `Status`, `Supplier GSTIN`, `Supplier Name`, `Books Inv No`, `2B Inv No`, `Books Date`, `2B Date`, `Books Taxable (₹)`, `2B Taxable (₹)`, `Taxable Diff (₹)`, `Books Total GST (₹)`, `2B Total GST (₹)`, `GST Diff (₹)`, `Books Grand Total (₹)`, `2B Invoice Value (₹)`, `Total Diff (₹)`, `ITC Available in 2B`, `Audit Note`, and `Match Analysis`.',
         ],
       },
     ],
@@ -150,52 +221,84 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
       {
         question: 'Should I reconcile against GSTR-2A or GSTR-2B for monthly ITC claims?',
         answer:
-          'Always reconcile against the static GSTR-2B statement generated on the 14th of the following month for monthly GSTR-3B ITC claims.',
+          'Always reconcile against the static GSTR-2B statement generated on the 14th of the following month for monthly GSTR-3B ITC claims under Section 16(2)(aa).',
+      },
+      {
+        question: 'Can I upload both the GST portal GSTR-2B JSON and Excel files into the reconciliation utility?',
+        answer:
+          'Yes. The GSTR-2B Reconciliation tab natively parses both the official GST portal GSTR-2B `.json` download (`docdata.b2b`) and `.xlsx` / `.xls` workbooks.',
+      },
+      {
+        question: 'How many sheets and columns are included in the downloaded GSTR-2B reconciliation Excel file?',
+        answer:
+          'The exported `.xlsx` workbook contains 7 worksheets: 1 `Summary` sheet and 6 status sheets (`Matched`, `Amount_Mismatch`, `Date_Mismatch`, `Inv_No_Mismatch`, `In_Books_Not_2B`, `In_2B_Not_Books`), with 19 side-by-side comparison and variance columns per row.',
+      },
+      {
+        question: 'What if my client only has PDF or photo bills and does not have an Excel purchase register yet?',
+        answer:
+          'Scan the client’s PDF or photo bills first in the Scanner / Batch Queue tab (or import an existing Excel sheet), then switch to the GSTR-2B Reconciliation tab in the same client workspace to match those extracted bills directly against the portal GSTR-2B file.',
       },
     ],
   },
   {
     slug: 'how-to-find-duplicate-purchase-invoices-before-filing-gst',
     path: '/blog/how-to-find-duplicate-purchase-invoices-before-filing-gst',
-    title: 'How to Find Duplicate Purchase Invoices Before Filing GST',
-    metaTitle: 'Find Duplicate Purchase Invoices Before GST | CA Saarthi AI',
+    title: 'How to Find Duplicate Purchase Invoices Before Filing GST (GSTR-3B Audit Guide)',
+    metaTitle: 'How to Find Duplicate Purchase Invoices Before Filing GST | CA Saarthi AI',
     metaDescription:
-      'Learn how CA firms detect and resolve duplicate purchase bills across WhatsApp photos, PDFs, and Excel sheets before filing GSTR-3B.',
+      'Prevent double Input Tax Credit (ITC) claims before filing GSTR-3B. Learn how CA firms detect duplicate purchase bills across PDFs, WhatsApp photos, and Excel sheets.',
     category: 'GST Audit Controls',
-    readTime: '6 min read',
+    readTime: '7 min read',
     publishedDate: '2026-11-04',
+    modifiedDate: '2026-12-03',
     summary:
-      'Duplicate purchase vouchers are a common cause of excess ITC claims during GST audits. Here is how to catch and resolve them before exporting your register.',
+      'Duplicate purchase vouchers are a frequent trigger for excess ITC claims and GSTR-2B reconciliation discrepancies. Here is how CA firms detect duplicate bills across WhatsApp photos, multi-page PDFs, and Excel registers before exporting to TallyPrime.',
     keyTakeaways: [
-      'Clients frequently send both a WhatsApp photo and an email PDF of the same supplier invoice in a monthly folder.',
-      'Check for collisions on normalized (Invoice Number + Supplier Name / GSTIN) before adding rows to your master register.',
-      'Decide whether to Merge Line Items (for multi-page bills), Overwrite the existing record, or Save as a separate entry.',
+      'Clients frequently send both a WhatsApp camera photo and an email PDF of the same supplier invoice in a monthly folder.',
+      'Check for collisions on normalized (Invoice Number + Supplier Name / Seller GSTIN) before adding rows to your master purchase register.',
+      'Use deterministic duplicate resolution: Merge Line Items (for separately scanned pages of one bill), Overwrite the existing record, or Save as a separate entry.',
+      'Keep multi-invoice combined PDFs blocked from auto-saving until each invoice is separated so two bills never merge into one corrupted row.',
     ],
     sections: [
       {
         heading: '1. How Duplicate Purchase Bills Sneak into Client Books',
         paragraphs: [
-          'In most small and medium businesses, purchase bills arrive through multiple channels: a store manager snaps a WhatsApp photo when goods arrive, while the vendor emails a PDF tax invoice at the end of the week. At month-end, both files get dumped into the CA’s Google Drive folder.',
-          'If two different staff members process those files—or if a batch is imported without collision checks—the same invoice gets booked twice, inflating Input Tax Credit.',
+          'In most small and medium Indian businesses, purchase bills arrive through multiple channels: a store manager snaps a WhatsApp photo when goods arrive at the godown, while the supplier emails a tax invoice PDF at the end of the week. At month-end, both files get dropped into the CA firm’s Google Drive folder.',
+          'If two different article assistants process those files—or if a batch is imported into Excel or TallyPrime without collision checks—the same tax invoice gets booked twice. During GSTR-2B vs. Purchase Books reconciliation, the first entry matches the portal 2B record while the duplicate entry sits in "In Books but Not in GSTR-2B", risking excess Input Tax Credit claims if not caught.',
         ],
       },
       {
-        heading: '2. Deterministic Duplicate Detection & Resolution',
+        heading: '2. Deterministic Duplicate Detection & Three-Way Resolution in CA Saarthi AI',
         paragraphs: [
-          'Whenever you save a bill to the Master Sheet in CA Saarthi AI, the system checks `savedBills` for any existing record with the same normalized `invoiceNumber` and `shopName` / `sellerGstin`.',
+          'Whenever you scan a bill in CA Saarthi AI, the real-time CA Audit Engine compares the active draft against all bills saved in the selected client workspace. Furthermore, when you click "Add Bill Row to Sheet", the system checks `savedBills` for any existing record sharing the same normalized `invoiceNumber` and `shopName` / `sellerGstin` and pauses persistence with three explicit resolution choices:',
         ],
         checklist: [
-          'Option 1 — Merge Items: Ideal when two pages of the same invoice were scanned separately; appends line items and recalculates totals.',
-          'Option 2 — Overwrite Record: Ideal when re-scanning a clearer copy of a previously scanned invoice.',
-          'Option 3 — Save as Duplicate: Keeps both entries separate if two genuinely distinct vendors happen to share a generic bill number like "001".',
+          'Option 1 — Merge Items into Existing Bill: Ideal when Page 1 and Page 2 of the same invoice were photographed separately; appends the new line items, sums taxable and GST amounts using decimal-safe arithmetic, and preserves field provenance.',
+          'Option 2 — Overwrite Existing Record: Ideal when re-scanning a clearer PDF copy of a previously photographed blurred bill.',
+          'Option 3 — Save as Separate Duplicate Entry: Keeps both entries separate if two genuinely distinct transactions happen to share a generic bill number.',
+        ],
+      },
+      {
+        heading: '3. Protecting Multi-Page and Multi-Invoice PDFs from Accidental Merging',
+        paragraphs: [
+          'A related risk occurs when a client scans two different supplier invoices into a single 2-page PDF file, or when a single invoice spans multiple pages with repeated "Tax Invoice" headings. CA Saarthi AI evaluates page-level signals (Invoice Number, 64-character IRN, decoded IRP QR code fields, Seller/Buyer GSTIN, and page numbering):',
+        ],
+        checklist: [
+          'Repeated Heading on Same Invoice: If Page 1 and Page 2 share the same Invoice Number or IRN, they remain grouped as one multi-page invoice and repeated table headers are deduplicated automatically.',
+          'Multiple Distinct Invoices in One PDF: If Page 1 and Page 2 carry different Invoice Numbers or Seller GSTINs, CA Saarthi AI flags multiple draft groups and blocks auto-save, manual save, and duplicate merge so a combined multi-invoice record cannot pollute your Master Sheet or Tally XML export.',
         ],
       },
     ],
     faqs: [
       {
-        question: 'Does CA Saarthi AI also flag duplicates inside the CA Validation panel?',
+        question: 'Does CA Saarthi AI also flag duplicates inside the CA Validation panel before saving?',
         answer:
-          'Yes. Even before clicking Save, the real-time CA Audit Engine checks your active draft against all saved bills in the current client workspace and shows a Duplicate Invoice alert.',
+          'Yes. Even before clicking Save, the real-time CA Audit Engine checks your active draft against all saved bills in the current client workspace and displays a Duplicate Invoice alert.',
+      },
+      {
+        question: 'How do duplicate purchase entries appear during GSTR-2B reconciliation?',
+        answer:
+          'Because GSTR-2B pairs each portal invoice once during Pass 1 matching, a duplicate entry in your purchase books remains unmatched and is flagged under "In Books but Not in GSTR-2B" (ITC at Risk).',
       },
     ],
   },
@@ -255,36 +358,40 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
     slug: 'ocr-for-gst-invoices-complete-guide',
     path: '/blog/ocr-for-gst-invoices-complete-guide',
     title: 'OCR for GST Invoices: Complete Technical & Compliance Guide for Indian Accountants',
-    metaTitle: 'OCR for GST Invoices: Guide for Indian CAs | CA Saarthi AI',
+    metaTitle: 'OCR for GST Invoices in India: CA Firm Technical Guide | CA Saarthi AI',
     metaDescription:
-      'Understand how Optical Character Recognition and AI Vision extract GSTIN, HSN codes, and CGST/SGST/IGST splits from GST invoices. Read the full guide.',
+      'Learn how GST invoice OCR software extracts 15-digit GSTINs, HSN/SAC line items, e-invoice QR data, and CGST/SGST/IGST splits for TallyPrime and Excel.',
     category: 'GST Technology',
-    readTime: '8 min read',
+    readTime: '9 min read',
     publishedDate: '2026-10-18',
+    modifiedDate: '2026-12-03',
     summary:
-      'Explore how modern hybrid OCR engines combine PDF coordinate extraction, High-DPI image preprocessing, and Indian GST rules to parse complex tax invoices.',
+      'Explore how modern hybrid OCR engines combine PDF coordinate extraction, 2.0x High-DPI image preprocessing, e-invoice QR code cross-checking, and Indian GST rules to parse complex tax invoices.',
     keyTakeaways: [
-      'Traditional OCR struggles with multi-column GST tables unless paired with X/Y coordinate reconstruction.',
-      'Image contrast normalization is essential for reading faint dot-matrix and thermal GST receipts.',
-      'Automated 15-digit GSTIN regex validation catches OCR character confusions (such as 0 vs O or 1 vs I).',
+      'Traditional OCR struggles with multi-column GST tables unless paired with X/Y coordinate reconstruction and fixed-point decimal reconciliation.',
+      'Automated 15-digit GSTIN Mod-36 checksum validation and 37-state code lookup catch OCR character confusions (such as 0 vs O, 1 vs I, or 8 vs B).',
+      'Independent e-invoice QR code decoding cross-checks Seller GSTIN, Buyer GSTIN, Invoice Number, Date, and Grand Total against printed OCR text (with QR signature status explicitly marked unverified).',
+      'Sequential multi-page PDF processing supports up to 10 pages per file with per-page retry and local Tesseract (eng+hin) fallback.',
     ],
     sections: [
       {
         heading: '1. Why Indian GST Invoices Are Challenging for Generic OCR Tools',
         paragraphs: [
-          'Unlike simple Western receipts that only show a subtotal and a single sales tax line, Indian GST invoices contain dense tabular structures: 15-character alphanumeric GSTINs for both supplier and buyer, 4-to-8 digit HSN/SAC codes, quantity and UOM columns, discounts, taxable values, and split tax columns (CGST % + CGST Amt + SGST % + SGST Amt or IGST).',
-          'Generic OCR tools built for overseas markets often merge adjacent columns or misidentify the buyer’s GSTIN as the seller’s GSTIN.',
+          'Unlike simple Western receipts that only show a subtotal and a single sales tax line, Indian GST invoices contain dense tabular structures: 15-character alphanumeric GSTINs for both supplier and buyer, 4-to-8 digit HSN/SAC codes, quantity and UOM columns, discounts (before-tax or after-tax), taxable values, and split tax columns (CGST % + CGST Amt + SGST % + SGST Amt, IGST, and GST Compensation Cess).',
+          'Generic OCR tools built for overseas markets frequently merge adjacent tax columns, lose line items across multi-page continuations, or misidentify the buyer’s GSTIN as the seller’s GSTIN.',
         ],
       },
       {
-        heading: '2. How Hybrid Coordinate + Vision OCR Solves Table Alignment',
+        heading: '2. How Hybrid Coordinate + Vision OCR + QR Evidence Solves GST Extraction',
         paragraphs: [
-          'CA Saarthi AI uses a multi-layered approach: for digital PDFs, it extracts exact X/Y coordinates from the PDF text layer and groups text fragments into horizontal baseline buckets. For scanned PDFs and camera images, it renders pages at 2.0x High-DPI, normalizes luminance contrast, and combines AI Vision with Tesseract PSM-4 column segmentation.',
+          'CA Saarthi AI uses a multi-layered extraction and verification architecture tailored to Indian GST documents: for digital ERP PDFs, it extracts exact X/Y coordinates from the PDF text layer and groups text fragments into horizontal baseline buckets. For scanned PDFs (up to 10 pages per document) and camera photos, it renders pages sequentially at 2.0x High-DPI, normalizes luminance contrast, and combines AI Vision with browser Tesseract.js (`eng+hin`) fallback.',
+          'When a page carries an e-invoice QR code, CA Saarthi AI decodes the QR payload independently via `jsqr`, classifies whether it is an NIC IRP e-invoice candidate or a UPI payment QR, and compares the decoded fields against printed OCR values—blocking save if a QR/OCR mismatch is detected until a reviewer verifies the field.',
         ],
         checklist: [
-          'Validates 2-digit State Code against all 37 Indian states and UTs.',
-          'Verifies embedded 10-character PAN format inside the GSTIN.',
-          'Cross-checks line-item sums against invoice-level taxable and grand totals.',
+          'Validates 2-digit State Code against all 37 Indian GST states and Union Territories plus Mod-36 check digit.',
+          'Verifies embedded 10-character PAN format and entity constitution code inside the 15-character GSTIN.',
+          'Reconciles line-item Qty × Rate − Discount = Taxable Value and Taxable + CGST + SGST + IGST + Cess + Round-Off = Grand Total using exact BigInt fixed-point math.',
+          'Measures real field-level extraction accuracy on your own client files using the built-in Ground-Truth Accuracy Test benchmark tool.',
         ],
       },
     ],
@@ -293,6 +400,11 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
         question: 'Can OCR read both English and Hindi text on the same bill?',
         answer:
           'Yes, when configured with bilingual English + Devanagari (`eng+hin`) language models, the engine can read bilingual shop headers and item descriptions.',
+      },
+      {
+        question: 'How can an Indian SMB or CA firm make old paper invoices searchable?',
+        answer:
+          'Scan or photograph the paper invoices and upload them in batch to CA Saarthi AI. Every processed document produces both a structured Excel/SQL row (indexed by Supplier Name, GSTIN, Invoice Number, Date, and HSN items) and a verbatim searchable text transcript in the Exact_Extracted_Text worksheet and .TXT export.',
       },
     ],
   },

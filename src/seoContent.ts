@@ -170,96 +170,104 @@ export const DEDICATED_SEO_PAGES: Record<string, SeoLandingPageSpec> = {
   '/invoice-ocr-for-ca': {
     slug: 'invoice-ocr-for-ca',
     path: '/invoice-ocr-for-ca',
-    badge: 'Chartered Accountant OCR Workflow',
-    h1: 'Invoice OCR Built for Indian CA Firms',
+    badge: 'Chartered Accountant & GST Practice OCR Workflow',
+    h1: 'Invoice OCR Software Built for Indian CA Firms',
     subtitle:
-      'Eliminate manual voucher typing during GST filing and tax audits. Extract supplier GSTIN, invoice numbers, HSN codes, and tax splits from scanned PDFs and mobile bill photos with built-in GSTIN checksum and tax math validation. Extraction accuracy depends on document scan quality, so Chartered Accountants must review and verify fields before accounting entry or GST filing.',
-    metaTitle: 'Invoice OCR Software for CA Firms in India | CA Saarthi AI',
+      'Eliminate manual voucher typing during monthly GST filing and tax audits. Extract Supplier GSTIN, Buyer GSTIN, invoice numbers, HSN/SAC line items, and CGST/SGST/IGST/Cess splits from scanned PDFs and bill photos—with deterministic Mod-36 GSTIN checksum validation, client-wise workspace isolation, Maker-Checker approval, TallyPrime XML export, and GSTR-2B reconciliation. Extraction accuracy depends on document scan quality, so Chartered Accountants must review and verify fields before accounting entry or GST filing.',
+    metaTitle: 'Invoice OCR Software in India for CA Firms & GST | CA Saarthi AI',
     metaDescription:
-      'Automate client purchase register creation with GST invoice OCR built for Indian CA firms. Extract GSTINs, HSN codes, and tax splits. Try OCR today.',
+      'GST invoice OCR software in India for CA firms. Extract 15-digit GSTINs, HSN line items, and tax splits; reconcile GSTR-2B and export TallyPrime XML or Excel.',
     primaryKeywords: [
+      'invoice OCR software India',
       'invoice OCR for CA',
       'CA firm invoice automation India',
       'chartered accountant bill scanning software',
-      'OCR software for tax consultants',
+      'GST invoice OCR software for tax consultants',
     ],
     problemStatement:
-      'CA firms and article assistants spend significant time every month keying in paper bills, WhatsApp invoice photos, and multi-page PDF statements sent by clients right before the 11th and 20th GST filing deadlines.',
+      'CA firms, GST practitioners, and article assistants spend days every month keying in paper purchase bills, WhatsApp invoice photos, and multi-page distributor PDF statements sent by clients right before the 11th (GSTR-1) and 20th (GSTR-3B) deadlines.',
+    longFormParagraphs: [
+      'Generic OCR tools treat an Indian tax invoice like a plain text document, leaving article assistants to fix shifted columns, misread 15-character GSTINs, and unbalanced tax rows. CA Saarthi AI is engineered specifically around Indian Chartered Accountant firm workflows—combining hybrid extraction (PDF X/Y coordinate parsing, 2.0x High-DPI contrast enhancement, AI Vision, and local English + Hindi Tesseract fallback) with deterministic GST audit controls.',
+      'Every extracted bill is checked in real time by the CA Validation engine: 15-character Seller and Buyer GSTINs are verified against all 37 Indian state/UT codes (01–38), 10-character embedded PAN structure, and the Mod-36 check digit; line items are reconciled using BigInt fixed-point decimal arithmetic (`Qty × Rate − Discount = Taxable Value` and `Taxable + CGST + SGST + IGST + Cess + Round-Off = Grand Total`); and independent e-invoice QR code decoding cross-checks IRP QR fields against printed OCR text (with QR cryptographic signature status explicitly marked unverified).',
+      'To protect client books, CA Saarthi AI isolates every client under a dedicated Client GSTIN Workspace (Legal Name, 15-digit GSTIN, PAN, and Financial Year) with Role-Based Access Control (Owner/CA, Reviewer, and Staff). Staff members scan and edit bills into "Pending Review", while Reviewers and Partners inspect side-by-side field evidence and mark bills "Approved" or "Rejected" with a timestamped audit trail.',
+      'Once verified, the same client register powers your entire downstream compliance workflow without re-entry: match purchase books against GST portal GSTR-2B JSON or Excel files across 6 reconciliation statuses (and export a 7-sheet working paper), or generate downloadable TallyPrime XML purchase vouchers (with pre-export validation and optional Sundry Creditor ledger auto-creation), 2-sheet Excel (.xlsx) registers, Zoho Books CSV, Busy Accounting Excel, JSON, or SQL.',
+    ],
     workflowSteps: [
       {
-        title: '1. Upload Client Invoice Batches',
-        detail: 'Select multiple JPG, PNG, or multi-page PDF invoices received via email or WhatsApp.',
+        title: '1. Select Client GSTIN Workspace & Upload Batch',
+        detail:
+          'Switch to the client’s isolated GSTIN workspace and upload PDFs (up to 10 pages per PDF, 20 MB workspace limit) or JPG/PNG/WEBP bill photos.',
       },
       {
-        title: '2. High-DPI Preprocessing & Hybrid OCR',
+        title: '2. Hybrid Bilingual OCR & Independent QR Cross-Check',
         detail:
-          'CA Saarthi AI sharpens faint thermal ink, extracts PDF coordinate layers, and runs bilingual English + Hindi OCR.',
+          'Extracts PDF coordinate layers or 2.0x High-DPI visual text (`eng+hin`) and compares decoded e-invoice QR fields against printed OCR values.',
       },
       {
-        title: '3. Automated GST & Tax Math Audit',
+        title: '3. Deterministic GSTIN, Line-Item & Maker-Checker Audit',
         detail:
-          'Verify 15-character Seller GSTIN format, state code, duplicate invoice numbers, and Taxable + GST = Grand Total math.',
+          'Validates 15-character GSTIN Mod-36 checksums, duplicate invoice numbers, and BigInt line-item tax math; routes flagged bills to Reviewer approval.',
       },
       {
-        title: '4. Export to Excel, CSV, JSON, or SQL',
+        title: '4. Reconcile GSTR-2B & Export TallyPrime XML or Excel',
         detail:
-          'Download a consolidated 1-Bill-per-Row summary or detailed line-item register ready for accounting review.',
+          'Match approved bills against portal GSTR-2B JSON/Excel (7-sheet report) and export TallyPrime XML vouchers, Excel (.xlsx), Zoho CSV, or Busy Excel.',
       },
     ],
     keyCapabilities: [
       {
-        title: '15-Character GSTIN & State Code Verification',
+        title: '15-Character GSTIN Mod-36 & State Code Verification',
         description:
-          'Automatically checks Indian GSTIN structure (State Code + PAN + Entity + Z + Checksum) and maps all 37 GST states and Union Territories.',
+          'Automatically checks Indian GSTIN structure (State Code 01–38 + PAN + Entity + Z + Mod-36 Check Digit) and flags Seller vs. Buyer GSTIN swaps.',
       },
       {
-        title: 'Bilingual English + Hindi Bill Recognition',
+        title: 'Deterministic Line-Item & Tax Math Reconciliation',
         description:
-          'Reads regional kirana bills, mandi receipts, and bilingual commercial invoices using English + Devanagari OCR.',
+          'Reconstructs multi-page HSN/SAC tables, handles before-tax/after-tax discounts, tax-inclusive pricing, Credit Notes, Cess, and Round-Off without float drift.',
       },
       {
-        title: 'Multi-Line Item Table Extraction',
+        title: 'Client-Wise Workspaces & Maker-Checker Approval',
         description:
-          'Combines AI Vision extraction with coordinate-based table parsing to capture product and service rows across invoice tables for side-by-side CA review.',
+          'Isolates bills, Tally ledger mappings, and GSTR-2B runs per client GSTIN, with Staff, Reviewer, and Owner/CA roles and per-bill audit trails.',
       },
       {
-        title: 'Duplicate Invoice Alerting',
+        title: 'TallyPrime XML, Excel, Zoho, Busy & GSTR-2B Integration',
         description:
-          'Prevents double ITC claims by flagging repeated Invoice Numbers from the same Supplier GSTIN or party.',
+          'Download validated TallyPrime XML vouchers (`Alt + O > Import > Vouchers`), 2-sheet Excel registers, or 7-sheet GSTR-2B reconciliation workbooks.',
       },
     ],
     extractedFields: [
-      'Supplier / Party Name',
-      'Seller GSTIN (with State Lookup)',
-      'Buyer Name & Buyer GSTIN',
-      'Invoice Number & Bill Date',
-      'HSN / SAC Code',
-      'Quantity, Unit (UOM) & Unit Rate',
-      'Taxable Value & Discount',
-      'CGST, SGST & IGST Amounts',
-      'Grand Total & Verbatim Raw Text',
+      'Supplier / Party Name & State',
+      '15-Digit Seller GSTIN (Mod-36 Verified)',
+      'Buyer Name & 15-Digit Buyer GSTIN',
+      'Invoice Number, Bill Date & Voucher Type',
+      '64-Char e-Invoice IRN, e-Way Bill & QR Fields',
+      'Line-Item HSN/SAC, Qty, UOM, Rate & Discount',
+      'Taxable Value, CGST, SGST, IGST & Cess (₹)',
+      'Other Charges, Round-Off & Grand Total (₹)',
+      'Per-Field Provenance & Verbatim Raw Text',
     ],
     caUseCases: [
-      'Monthly Purchase Register preparation for SME and retail clients',
-      'Pre-filing verification of Input Tax Credit (ITC) supporting bills',
-      'Statutory & Tax Audit (44AB) voucher vouching and sampling',
-      'Digitizing physical box files into searchable text and Excel workbooks',
+      'Monthly B2B Purchase Register preparation and GSTR-2B ITC reconciliation before GSTR-3B filing',
+      'Generating pre-validated TallyPrime XML purchase and credit note vouchers across multiple client companies',
+      'Statutory & Tax Audit (Section 44AB) voucher vouching with side-by-side image/PDF preview and field evidence',
+      'Digitizing legacy paper invoice box files into searchable Excel workbooks and verbatim text transcripts',
     ],
     faqs: [
       {
-        question: 'Can CA Saarthi AI handle WhatsApp photos of crumpled or shadowed client bills?',
+        question: 'Does CA Saarthi AI publish a fixed OCR accuracy percentage?',
         answer:
-          'Yes. CA Saarthi AI applies automated luminance normalization and contrast stretching before running OCR, improving readability on mobile photos.',
+          'No. Real-world extraction accuracy depends on document print clarity, scan resolution, and layout complexity. Instead of unverified marketing claims, CA Saarthi AI includes a built-in Ground-Truth Accuracy Test tool in the QA & API tab so your firm can measure exact field-level accuracy on your own sample invoices.',
       },
       {
-        question: 'Does it support both summary-level and item-wise accounting sheets?',
+        question: 'How does CA Saarthi AI handle multi-page PDFs and PDFs containing multiple invoices?',
         answer:
-          'Yes. You can toggle instantaneously between "1 Bill = 1 Row" summary view and "CA Detailed Line-Item Rows" without rescanning.',
+          'Single-invoice PDFs up to 10 pages are processed sequentially page-by-page with cross-page line-item continuation (12+ page PDFs are explicitly rejected rather than silently truncated). If a single PDF contains multiple distinct invoices or an unresolved boundary/QR mismatch, saving is blocked so combined data never enters your Master Sheet or Tally export.',
       },
       {
-        question: 'Does OCR require Chartered Accountant review before GST filing?',
+        question: 'Does OCR require Chartered Accountant review before Tally import or GST filing?',
         answer:
-          'Yes. Extraction accuracy depends on document print clarity, scan resolution, and layout complexity. CA Saarthi AI flags GSTIN format, duplicate, and tax math exceptions for side-by-side human verification before exporting to TallyPrime or filing GST returns.',
+          'Yes. CA Saarthi AI is a human-in-the-loop pre-accounting workspace that flags GSTIN checksum, duplicate, QR/OCR mismatch, and tax math exceptions for side-by-side verification before exporting to TallyPrime or filing GST returns.',
       },
     ],
   },
@@ -356,89 +364,108 @@ export const DEDICATED_SEO_PAGES: Record<string, SeoLandingPageSpec> = {
   '/pdf-invoice-to-excel': {
     slug: 'pdf-invoice-to-excel',
     path: '/pdf-invoice-to-excel',
-    badge: 'PDF to Excel Converter for Accounting',
-    h1: 'Convert PDF Invoices to Excel Automatically',
+    badge: 'PDF Invoice to Excel (.XLSX) Converter for GST & Accounting',
+    h1: 'Convert PDF Invoices to Excel (.XLSX) for GST Accounting',
     subtitle:
-      'Stop copy-pasting broken tables from PDFs. Turn single or multi-page PDF invoices into clean, formula-ready Excel workbooks with customizable columns and automatic totals.',
-    metaTitle: 'Convert PDF Invoices to Excel (.XLSX) | CA Saarthi AI',
+      'Stop copy-pasting broken tables from PDFs. Turn digital ERP PDFs, scanned multi-page PDF invoices (up to 10 pages per file), and bill photos into structured, formula-ready 2-sheet Excel (.xlsx) workbooks with 15-digit GSTIN validation and automatic column totals.',
+    metaTitle: 'Invoice PDF to Excel Converter (.XLSX) for GST Bills | CA Saarthi AI',
     metaDescription:
-      'Convert digital and scanned PDF purchase invoices into structured Excel (.xlsx) sheets with 1 Bill = 1 Row or line-item detail. Convert PDFs today.',
+      'Convert PDF purchase invoices and scanned GST bills into structured Excel (.xlsx) sheets (1 Bill = 1 Row or HSN line items). Up to 10 pages/PDF. Try free.',
     primaryKeywords: [
+      'invoice pdf to excel',
       'PDF invoice to Excel converter',
       'convert GST PDF bill to Excel',
       'purchase bill PDF to spreadsheet India',
-      'multi-page PDF invoice extractor',
+      'multi-page PDF invoice to Excel extractor',
     ],
     problemStatement:
-      'Standard PDF-to-Excel converters dump misaligned text into random cells, forcing accountants to spend more time fixing broken columns than typing the bill from scratch.',
+      'Generic PDF-to-Excel converters dump misaligned text into random merged cells, split multi-line item descriptions into separate broken rows, and ignore Indian GST fields—forcing accountants to spend more time cleaning up the spreadsheet than typing the bill from scratch.',
+    longFormParagraphs: [
+      'When Indian CA firms and accounting teams search for an invoice PDF to Excel converter, they need an accounting-ready purchase register—not a raw visual table dump. CA Saarthi AI extracts structured GST invoice headers and line-item tables from both native digital PDFs (via PDF.js X/Y coordinate text-layer reconstruction) and scanned image-only PDFs (via sequential 2.0x High-DPI page rendering, AI Vision, and English + Hindi Tesseract fallback).',
+      'Actual Enforced File & Page Limits: The workspace accepts `.pdf`, `.jpg`, `.jpeg`, `.png`, and `.webp` uploads up to 20 MB per file in the browser workspace (and up to 15 MB per REST API payload). Multi-page PDF invoices are processed sequentially from Page 1 up to 10 pages per PDF (`DEFAULT_MAX_PDF_PAGES = 10`), with cross-page line-item continuation and repeated table-header deduplication. Any PDF exceeding 10 pages is explicitly rejected with a clear page-limit message rather than being silently truncated.',
+      'Actual Exported Excel Workbook Structure: Clicking "Download Excel (.XLSX)" generates `CA_Saarthi_AI_Bills_YYYY-MM-DD.xlsx` containing 2 worksheets: Sheet 1 (`CASaarthiAI_Bills_Sheet`) holds your structured accounting rows followed by an automatic `GRAND TOTAL (N Bills)` summary row across all numeric columns (Taxable Value, CGST, SGST, IGST, Total GST, Discount, and Grand Total), and Sheet 2 (`Exact_Extracted_Text`) stores the verbatim extracted OCR text alongside each bill’s file name, date, invoice number, Seller GSTIN, and total for audit trail verification.',
+      'You can switch instantaneously between two row architectures before exporting: "1 Bill = 1 Row" (ideal for consolidated purchase registers, with automatic horizontal `Product 1`, `Product 2`... column expansion) or "CA Detailed Line-Item Rows" (1 row per HSN/SAC product line with Qty, Unit, Rate, Discount, Taxable Value, GST %, CGST, SGST, IGST, and Line Total). You can also upload an existing `.xlsx` workbook to append newly scanned PDF bills or export the same batch directly to Busy Accounting Excel, Zoho Books CSV, or TallyPrime XML.',
+    ],
     workflowSteps: [
       {
-        title: '1. Select Digital or Scanned PDFs',
-        detail: 'Upload native ERP-generated PDFs or scanned image-only PDFs up to multiple pages.',
+        title: '1. Upload Digital or Scanned PDF Invoices (Up to 10 Pages / 20 MB)',
+        detail:
+          'Drop single or batch `.pdf`, `.jpg`, `.png`, or `.webp` purchase bills into the Scanner or Batch Processing Queue.',
       },
       {
-        title: '2. Coordinate-Aware Table Reconstruction',
+        title: '2. Coordinate + High-DPI Table & GST Field Extraction',
         detail:
-          'Reads exact X/Y text coordinates from digital PDFs and runs 2.0x High-DPI OCR on scanned PDF pages.',
+          'Reads X/Y text coordinates from digital PDFs, runs 2.0x High-DPI OCR on scanned pages, and validates 15-digit Seller/Buyer GSTINs and line-item math.',
       },
       {
-        title: '3. Choose Your Excel Row Architecture',
+        title: '3. Choose 1-Bill-Per-Row or HSN Line-Item Excel Layout',
         detail:
-          'Pick "1 Bill = 1 Row" (with auto-expanding Product 1..N columns) or "CA Detailed Line-Item Rows".',
+          'Toggle between "1 Bill = 1 Row" (with Product 1..N columns) and "CA Detailed Line-Item Rows", or customize columns with the Column Picker.',
       },
       {
-        title: '4. Export Multi-Sheet .XLSX or Append',
+        title: '4. Download 2-Sheet .XLSX or Append to Existing Excel',
         detail:
-          'Download a formatted Excel file containing both your structured accounting sheet and a second sheet with verbatim extracted text.',
+          'Export `CA_Saarthi_AI_Bills_YYYY-MM-DD.xlsx` (`CASaarthiAI_Bills_Sheet` + `Exact_Extracted_Text`) or append rows into an existing `.xlsx` register.',
       },
     ],
     keyCapabilities: [
       {
-        title: '1 Bill = 1 Row Smart Consolidation',
+        title: 'Two-Sheet Audit-Ready .XLSX Output',
         description:
-          'Keeps your master register tidy—each uploaded PDF bill occupies exactly one row with automatic Product 1, Product 2... horizontal expansion when needed.',
+          'Every download includes `CASaarthiAI_Bills_Sheet` (structured numeric columns + `GRAND TOTAL` sum row) and `Exact_Extracted_Text` (verbatim OCR audit trail).',
       },
       {
-        title: 'Append to Existing Excel Workbook',
+        title: '1 Bill = 1 Row OR Detailed HSN Line-Item Rows',
         description:
-          'Upload last month’s or yesterday’s `.xlsx` file and append newly scanned PDF bills directly into the same table.',
+          'Keep your purchase register compact with 1 row per invoice (and dynamic Product 1..N columns) or expand every HSN/SAC item into its own accounting row.',
       },
       {
-        title: 'Selective Column Picker',
+        title: 'Append to Existing Excel (.XLSX) Register',
         description:
-          'Check or uncheck which columns appear in your exported Excel sheet—from basic Date & Cost to full GST & HSN columns.',
+          'Import your existing `.xlsx` purchase sheet into the workspace and append newly scanned PDF bills without breaking column order.',
       },
       {
-        title: 'Multi-Sheet Workbook Output',
+        title: 'Up to 10-Page Sequential PDF Continuation',
         description:
-          'Every `.xlsx` download includes Sheet 1 (Structured Register + Grand Total Sum Row) and Sheet 2 (Complete Verbatim OCR Text for audit trail).',
+          'Extracts multi-page invoices up to 10 pages per PDF with repeated header deduplication, and explicitly blocks multi-invoice combined PDFs from corrupting your sheet.',
       },
     ],
     extractedFields: [
-      'Bill / File Name',
-      'Bill Date & Invoice No',
-      'Shop / Supplier Name',
-      'Product 1, Product 2... Product N Columns',
-      'Seller & Buyer GSTIN',
-      'Taxable Value & Total GST',
-      'Total Cost / Grand Total (with SUM Footer)',
+      'Bill / File Name & Bill Date (YYYY-MM-DD)',
+      'Invoice Number & Voucher Type',
+      'Shop / Supplier Name & 15-Digit Seller GSTIN',
+      'Buyer Name, 15-Digit Buyer GSTIN & Place of Supply',
+      'Line Items (HSN/SAC, Qty, UOM, Rate, Discount, GST %)',
+      'Product 1, Product 2... Product N Columns (in 1-Bill-per-Row mode)',
+      'Taxable Subtotal, CGST, SGST, IGST & Cess (Numeric Cells)',
+      'Grand Total with Automatic GRAND TOTAL Footer Row',
     ],
     caUseCases: [
-      'Converting vendor PDF statements and e-commerce tax invoices into Excel',
-      'Maintaining a running monthly expense register without creating 20 rows per grocery or hardware bill',
-      'Appending weekly client PDF batches into a master quarterly Excel workbook',
-      'Exporting clean CSV and SQL scripts for ERP or database ingestion',
+      'Converting monthly supplier PDF tax invoices and multi-page statements into a clean Excel purchase register',
+      'Preparing structured purchase books in Excel to run 6-status GSTR-2B reconciliation',
+      'Appending weekly client PDF bill batches into a running monthly or quarterly `.xlsx` workbook',
+      'Exporting Busy Accounting `.xlsx`, Zoho Books `.csv`, or TallyPrime `.xml` from the same scanned PDF batch',
     ],
     faqs: [
       {
-        question: 'Why does standard copy-paste from PDF to Excel fail on invoices?',
+        question: 'What file formats, page counts, and file size limits are supported for PDF to Excel conversion?',
         answer:
-          'PDF files store text as positioned graphics rather than spreadsheet cells. CA Saarthi AI reconstructs horizontal baselines using X/Y coordinate buckets and semantic field parsing so numbers land in the right columns.',
+          'CA Saarthi AI accepts `.pdf`, `.jpg`, `.jpeg`, `.png`, and `.webp` files up to 20 MB in the workspace (15 MB per REST API call). Multi-page PDFs are supported up to 10 pages per file (`DEFAULT_MAX_PDF_PAGES = 10`); PDFs with 11 or more pages are explicitly rejected rather than truncated.',
       },
       {
-        question: 'Can I customize which columns are included in the Excel download?',
+        question: 'What worksheets are inside the downloaded Excel (.xlsx) file?',
         answer:
-          'Yes. In the Merged Excel Sheet tab, you can toggle any standard, GST, or dynamic product column on or off before clicking Export.',
+          'The exported workbook (`CA_Saarthi_AI_Bills_YYYY-MM-DD.xlsx`) contains 2 sheets: `CASaarthiAI_Bills_Sheet` (your structured purchase register with numeric tax columns and a `GRAND TOTAL` summary row) and `Exact_Extracted_Text` (the verbatim OCR text for every bill).',
+      },
+      {
+        question: 'Why does standard copy-paste from PDF to Excel fail on GST invoices?',
+        answer:
+          'PDF files store text as positioned graphics rather than spreadsheet cells. CA Saarthi AI reconstructs horizontal baselines using X/Y coordinate buckets and deterministic GST math reconciliation so quantities, rates, HSN codes, and CGST/SGST/IGST amounts land in the exact numeric columns.',
+      },
+      {
+        question: 'Can I also convert the same PDF invoices into TallyPrime XML or reconcile them with GSTR-2B?',
+        answer:
+          'Yes. Once your PDF bills are in the Master Sheet, you can immediately match them against portal GSTR-2B JSON/Excel files in the GSTR-2B Reconciliation tab or export them to TallyPrime XML vouchers.',
       },
     ],
   },
@@ -1187,10 +1214,10 @@ export const CORE_SAAS_ROUTES_META: Record<
     breadcrumbName: 'Blog',
   },
   '/api-docs': {
-    title: 'Invoice OCR REST API Documentation | CA Saarthi AI',
+    title: 'GST Invoice OCR REST API Documentation (India) | CA Saarthi AI',
     h1: 'Invoice Extraction REST API (v1)',
     description:
-      'Integrate GST invoice OCR, 15-digit GSTIN validation, and structured line-item JSON extraction into your accounting tools. Read the API docs now.',
+      'REST API for Indian GST invoice OCR (`POST /api/v1/extract`) and 15-digit GSTIN Mod-36 verification (`POST /api/gstin/verify`). JSON response, 30 req/min, 15 MB limit.',
     breadcrumbName: 'API Docs',
   },
   '/about': {
@@ -2858,7 +2885,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         <p>${escapeHtmlAttr(hindiSpec ? hindiSpec.subtitle : seoSpec.subtitle)}</p>
         <p>${escapeHtmlAttr(seoSpec.problemStatement)}</p>
         ${(seoSpec.longFormParagraphs || []).map((p) => `<p>${escapeHtmlAttr(p)}</p>`).join('')}
-        <p>Explore related workflows: <a href="/gst-invoice-to-tally">Convert GST Invoices to TallyPrime XML</a>, <a href="/gstr-2b-reconciliation-excel">GSTR-2B Reconciliation in Excel</a>, <a href="/pdf-invoice-to-excel">Convert PDF Invoices to Excel</a>, <a href="/bulk-invoice-processing">Bulk Invoice Processing</a>, and <a href="/pricing">CA Firm Pricing Plans</a>.</p>
+        <p>Explore related workflows: <a href="/invoice-ocr-for-ca">Invoice OCR Software for CA Firms</a>, <a href="/gst-invoice-to-tally">Convert GST Invoices to TallyPrime XML</a>, <a href="/gstr-2b-reconciliation-excel">GSTR-2B Reconciliation in Excel</a>, <a href="/pdf-invoice-to-excel">Convert PDF Invoices to Excel (.XLSX)</a>, <a href="/blog/gstr-2b-reconciliation-in-excel-step-by-step">GSTR-2B Reconciliation Step-by-Step Guide</a>, <a href="/blog/how-to-import-purchase-invoices-into-tallyprime-from-pdf">How to Import PDF Purchase Invoices into TallyPrime</a>, and <a href="/pricing">CA Firm Pricing Plans</a>.</p>
         <section>
           <h2>How ${escapeHtmlAttr(BRAND_NAME)} Works</h2>
           <ul>
@@ -2916,7 +2943,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         </section>`
           )
           .join('')}
-        <p>Related CA Workflows: <a href="/gst-invoice-to-tally">GST Invoice to TallyPrime XML Converter</a> · <a href="/gstr-2b-reconciliation-excel">GSTR-2B Reconciliation in Excel</a> · <a href="/pricing">CA Practice Pricing Plans</a> · <a href="/blog">Back to All Blog Articles</a></p>
+        <p>Related CA Workflows: <a href="/app">Open Live CA Workspace &amp; 2B Utility</a> · <a href="/gstr-2b-reconciliation-excel">GSTR-2B Reconciliation in Excel</a> · <a href="/pdf-invoice-to-excel">PDF Invoice to Excel Converter</a> · <a href="/gst-invoice-to-tally">GST Invoice to TallyPrime XML Converter</a> · <a href="/invoice-ocr-for-ca">Invoice OCR for CA Firms</a> · <a href="/blog/how-to-find-duplicate-purchase-invoices-before-filing-gst">Find Duplicate Purchase Invoices Before GST</a> · <a href="/pricing">CA Practice Pricing Plans</a> · <a href="/blog">Back to All Blog Articles</a></p>
         ${
           pageFaqs.length > 0
             ? `<section><h2>Frequently Asked Questions</h2>${pageFaqs

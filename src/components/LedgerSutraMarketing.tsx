@@ -2510,7 +2510,7 @@ export const LedgerSutraRouteView: React.FC<{
   currentPath: string;
   onNavigate: (path: string) => void;
   onOpenWorkspaceTab: (
-    tab?: 'scanner' | 'master_sheet' | 'dashboard' | 'history',
+    tab?: 'scanner' | 'master_sheet' | 'dashboard' | 'history' | 'gstr2b' | 'clients_team' | 'accuracy_api',
     mode?: 'normal_user' | 'ca_mode'
   ) => void;
   savedBillsCount: number;
@@ -2886,6 +2886,19 @@ export const LedgerSutraRouteView: React.FC<{
           <p className="text-sm text-[var(--text-muted)] leading-relaxed">
             Explore related CA workflows:{' '}
             <a
+              href="/invoice-ocr-for-ca"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('/invoice-ocr-for-ca');
+                }
+              }}
+              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+            >
+              Invoice OCR Software for CA Firms
+            </a>
+            ,{' '}
+            <a
               href="/gst-invoice-to-tally"
               onClick={(e) => {
                 if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
@@ -2912,19 +2925,6 @@ export const LedgerSutraRouteView: React.FC<{
             </a>
             ,{' '}
             <a
-              href="/bulk-invoice-processing"
-              onClick={(e) => {
-                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                  e.preventDefault();
-                  onNavigate('/bulk-invoice-processing');
-                }
-              }}
-              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
-            >
-              Bulk Invoice Processing
-            </a>
-            ,{' '}
-            <a
               href="/pdf-invoice-to-excel"
               onClick={(e) => {
                 if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
@@ -2934,7 +2934,33 @@ export const LedgerSutraRouteView: React.FC<{
               }}
               className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
             >
-              Convert PDF Invoices to Excel
+              Convert PDF Invoices to Excel (.XLSX)
+            </a>
+            ,{' '}
+            <a
+              href="/blog/gstr-2b-reconciliation-in-excel-step-by-step"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('/blog/gstr-2b-reconciliation-in-excel-step-by-step');
+                }
+              }}
+              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+            >
+              GSTR-2B Reconciliation Step-by-Step Guide
+            </a>
+            ,{' '}
+            <a
+              href="/blog/how-to-import-purchase-invoices-into-tallyprime-from-pdf"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('/blog/how-to-import-purchase-invoices-into-tallyprime-from-pdf');
+                }
+              }}
+              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+            >
+              Import PDF Invoices into TallyPrime Guide
             </a>
             , and{' '}
             <a
@@ -3116,20 +3142,23 @@ export const LedgerSutraRouteView: React.FC<{
             </section>
           ))}
 
-          {/* Contextual Internal Links from Blog Copy to Money Pages + Pricing (Task 1) */}
+          {/* Contextual Internal Links from Blog Copy to Money Pages + Supporting Guides (Task 1) */}
           <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-color)] text-xs text-[var(--text-muted)] leading-relaxed">
-            <strong className="text-[var(--text-main)]">Related {BRAND_NAME} Workflows:</strong> Automate{' '}
+            <strong className="text-[var(--text-main)]">Related {BRAND_NAME} Workflows:</strong> Open the{' '}
             <a
-              href="/gst-invoice-to-tally"
+              href="/app"
               onClick={(e) => {
                 if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
                   e.preventDefault();
-                  onNavigate('/gst-invoice-to-tally');
+                  onOpenWorkspaceTab(
+                    article.slug === 'gstr-2b-reconciliation-in-excel-step-by-step' ? 'gstr2b' : 'scanner',
+                    'ca_mode'
+                  );
                 }
               }}
               className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
             >
-              GST Invoice to TallyPrime XML Import
+              Live CA Workspace &amp; GSTR-2B Utility
             </a>
             , run 6-status{' '}
             <a
@@ -3143,6 +3172,58 @@ export const LedgerSutraRouteView: React.FC<{
               className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
             >
               GSTR-2B Reconciliation in Excel
+            </a>
+            , convert bills via{' '}
+            <a
+              href="/pdf-invoice-to-excel"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('/pdf-invoice-to-excel');
+                }
+              }}
+              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+            >
+              PDF Invoice to Excel (.XLSX)
+            </a>
+            , automate{' '}
+            <a
+              href="/gst-invoice-to-tally"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('/gst-invoice-to-tally');
+                }
+              }}
+              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+            >
+              GST Invoice to TallyPrime XML Import
+            </a>
+            , explore{' '}
+            <a
+              href="/invoice-ocr-for-ca"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('/invoice-ocr-for-ca');
+                }
+              }}
+              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+            >
+              Invoice OCR Software for CA Firms
+            </a>
+            , read{' '}
+            <a
+              href="/blog/how-to-find-duplicate-purchase-invoices-before-filing-gst"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  onNavigate('/blog/how-to-find-duplicate-purchase-invoices-before-filing-gst');
+                }
+              }}
+              className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+            >
+              How to Find Duplicate Purchase Invoices Before Filing GST
             </a>
             , or compare{' '}
             <a
