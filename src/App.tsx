@@ -162,11 +162,32 @@ import {
   PER_PAGE_REQUEST_TIMEOUT_MS,
   MAX_REST_PAYLOAD_BYTES,
   PdfPageLimitExceededError,
+  isEmbeddedPageTextSufficient,
   processMultipagePdfDocument,
   type PageProcessingStateRecord,
   type MultipageProgressSnapshot,
   type MultipageDocumentProcessingResult,
 } from './multipagePdfProcessor';
+import {
+  decodeQrCodesFromCanvas,
+  decodeQrCodesFromDataUrl,
+  shouldRunHiResQrDecode,
+  shouldRunPreviewQrDecode,
+  withGuaranteedCanvasCleanup,
+  type PageQrEvidence,
+} from './einvoiceQrEvidence';
+import {
+  buildBoundaryInputsFromMultipageResult,
+  detectInvoiceBoundaries,
+  evaluateDay6PersistenceGate,
+  reevaluateBoundaryAnalysisWithEditorFields,
+  resolveBatchPersistenceOutcome,
+  selectBatchItemForInspection,
+  type BatchPersistenceOutcome,
+  type Day6PersistenceGateResult,
+  type InspectedBatchBoundarySelection,
+  type MultiInvoiceBoundaryAnalysisResult,
+} from './invoiceBoundaryDetection';
 
 // Configure PDF.js worker for browser rendering & coordinate text extraction
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -291,6 +312,10 @@ export interface BatchQueueItem {
   status: 'queued' | 'processing' | 'completed' | 'completed_with_warnings' | 'error';
   progress: number;
   stageLabel: string;
+  persistenceOutcome?: BatchPersistenceOutcome;
+  savedToMaster?: boolean;
+  boundaryAnalysis?: MultiInvoiceBoundaryAnalysisResult;
+  reviewReasons?: string[];
   currentPageNumber?: number;
   totalPages?: number;
   pageStates?: PageProcessingStateRecord[];
@@ -302,6 +327,9 @@ export interface BatchQueueItem {
     completedWithWarnings?: boolean;
     completedPages?: number;
     failedPages?: number;
+    persistedToMaster?: boolean;
+    persistenceOutcome?: BatchPersistenceOutcome;
+    boundaryAnalysis?: MultiInvoiceBoundaryAnalysisResult;
   };
   errorMessage?: string;
 }
@@ -682,6 +710,16 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   const [activeDocumentStatus, setActiveDocumentStatus] = useState<
     'idle' | 'processing' | 'completed' | 'completed_with_warnings' | 'failed'
   >('idle');
+  // Transient Day 6 Multi-Invoice Boundary & Independent QR Evidence state (never persisted to Firestore)
+  const [activeBoundaryAnalysis, setActiveBoundaryAnalysis] =
+    useState<MultiInvoiceBoundaryAnalysisResult | null>(null);
+  const [inspectedBatchItem, setInspectedBatchItem] =
+    useState<InspectedBatchBoundarySelection | null>(null);
+  const [isBoundaryBannerCollapsed, setIsBoundaryBannerCollapsed] = useState<boolean>(false);
+  // Transient per-bill Day 6 review-block map (protects approval endpoint without modifying Firestore schema)
+  const billBoundaryAnalysisMapRef = useRef<Map<string, MultiInvoiceBoundaryAnalysisResult>>(
+    new Map()
+  );
   const [ocrLang, setOcrLang] = useState<'eng+hin' | 'eng' | 'hin'>('eng+hin');
   const [autoAppendToMaster, setAutoAppendToMaster] = useState<boolean>(true);
 
@@ -1190,6 +1228,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setTaxAmount(0);
     setDiscountAmount(0);
     setPendingDuplicateSave(null);
+    setActiveBoundaryAnalysis(null);
+    setInspectedBatchItem(null);
     applyExtendedEditorState({ ...EMPTY_EXTENDED_EDITOR_STATE });
     applyFieldEvidenceState({});
   }, [applyExtendedEditorState, applyFieldEvidenceState]);
@@ -1642,6 +1682,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     shouldAutoSave: boolean;
     isSameDraftRescan?: boolean;
     draftKey?: string;
+    pageQrEvidenceMap?: Map<number, PageQrEvidence>;
     onProgress?: (snapshot: MultipageProgressSnapshot) => void;
   }): Promise<{
     shopName: string;
@@ -1651,6 +1692,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     completedWithWarnings: boolean;
     completedPages: number;
     failedPages: number;
+    persistedToMaster: boolean;
+    persistenceOutcome: BatchPersistenceOutcome;
+    boundaryAnalysis: MultiInvoiceBoundaryAnalysisResult;
+    persistenceGate: Day6PersistenceGateResult;
   }> => {
     const {
       fileName,
@@ -1659,6 +1704,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       shouldAutoSave,
       isSameDraftRescan = false,
       draftKey,
+      pageQrEvidenceMap,
     } = params;
 
     const {
@@ -1838,11 +1884,43 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         reconciliation: reconciliationReport,
       });
 
+      // Day 6: Transient multi-invoice boundary detection & independent QR/OCR cross-check (draft-only)
+      const boundaryAnalysis = detectInvoiceBoundaries(
+        buildBoundaryInputsFromMultipageResult({
+          multipageResult,
+          pageQrEvidenceMap,
+          rowProvenance: reconstructedTable.rowProvenance,
+          items: finalItems,
+        })
+      );
+      setActiveBoundaryAnalysis(boundaryAnalysis);
+      setIsBoundaryBannerCollapsed(false);
+
+      const autoSaveGate = evaluateDay6PersistenceGate(boundaryAnalysis, { action: 'auto_save' });
+
       if (reconstructedTable.notices.length > 0) {
         notices.push(...reconstructedTable.notices);
       }
-      setExtractionNotices(notices);
-      setActiveDocumentStatus(completedWithWarnings ? 'completed_with_warnings' : 'completed');
+      if (boundaryAnalysis.reviewSummaryReasons.length > 0) {
+        notices.push(...boundaryAnalysis.reviewSummaryReasons);
+      }
+      if (autoSaveGate.blocked && autoSaveGate.userFacingMessage) {
+        notices.push(autoSaveGate.userFacingMessage);
+      }
+      const hasBoundaryOrQrWarning =
+        autoSaveGate.blocked ||
+        boundaryAnalysis.hasMultipleInvoiceGroups ||
+        boundaryAnalysis.hasQrMismatch ||
+        boundaryAnalysis.hasMultipleInvoicesOnSamePage ||
+        boundaryAnalysis.requiresManualReview;
+      const effectiveCompletedWithWarnings = completedWithWarnings || hasBoundaryOrQrWarning;
+      // Central deterministic Day 6 gate: never auto-save or auto-approve when blocked
+      const allowAutoSaveForDoc = shouldAutoSave && !autoSaveGate.blocked;
+
+      setExtractionNotices(Array.from(new Set(notices)));
+      setActiveDocumentStatus(
+        effectiveCompletedWithWarnings ? 'completed_with_warnings' : 'completed'
+      );
       setScanStepIndex(3);
       setOcrProgressPercent(100);
 
@@ -1885,22 +1963,36 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           taxMode: reconstructedTable.detectedTaxMode,
           discountBasis: reconstructedTable.detectedDiscountBasis,
         },
-        shouldAutoSave,
+        allowAutoSaveForDoc,
         {
           isSameDraftRescan,
           draftKey,
-          forceNeedsReview: completedWithWarnings,
+          forceNeedsReview: effectiveCompletedWithWarnings,
         }
       );
+
+      const batchResolution = resolveBatchPersistenceOutcome({
+        shouldAutoSave,
+        persistedToMaster: allowAutoSaveForDoc,
+        completedPages: completedPageCount + needsReviewPageCount,
+        failedPages: failedPageCount,
+        totalPages,
+        completedWithWarnings: effectiveCompletedWithWarnings,
+        boundaryAnalysis,
+      });
 
       return {
         shopName: cleanShopName,
         invoiceNumber: resolvedInvNo,
         grandTotal: grandTotalVal,
         itemCount: finalItems.length || 1,
-        completedWithWarnings,
+        completedWithWarnings: effectiveCompletedWithWarnings,
         completedPages: completedPageCount + needsReviewPageCount,
         failedPages: failedPageCount,
+        persistedToMaster: batchResolution.savedToMaster,
+        persistenceOutcome: batchResolution.persistenceOutcome,
+        boundaryAnalysis,
+        persistenceGate: autoSaveGate,
       };
     }
 
@@ -1944,11 +2036,39 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         ? Number((ocrConfValues.reduce((a, b) => a + b, 0) / ocrConfValues.length).toFixed(1))
         : 0;
 
+    // Day 6: Transient multi-invoice boundary detection & independent QR/OCR cross-check (draft-only)
+    const fallbackBoundaryAnalysis = detectInvoiceBoundaries(
+      buildBoundaryInputsFromMultipageResult({
+        multipageResult,
+        pageQrEvidenceMap,
+        rowProvenance: fallbackReconstructed.rowProvenance,
+        items: fallbackItems,
+      })
+    );
+    setActiveBoundaryAnalysis(fallbackBoundaryAnalysis);
+    setIsBoundaryBannerCollapsed(false);
+
+    const fallbackAutoSaveGate = evaluateDay6PersistenceGate(fallbackBoundaryAnalysis, {
+      action: 'auto_save',
+    });
+
     if (fallbackReconstructed.notices.length > 0) {
       notices.push(...fallbackReconstructed.notices);
     }
-    setExtractionNotices(notices);
-    setActiveDocumentStatus(completedWithWarnings ? 'completed_with_warnings' : 'completed');
+    if (fallbackBoundaryAnalysis.reviewSummaryReasons.length > 0) {
+      notices.push(...fallbackBoundaryAnalysis.reviewSummaryReasons);
+    }
+    if (fallbackAutoSaveGate.blocked && fallbackAutoSaveGate.userFacingMessage) {
+      notices.push(fallbackAutoSaveGate.userFacingMessage);
+    }
+    const fallbackHasWarnings =
+      completedWithWarnings ||
+      fallbackAutoSaveGate.blocked ||
+      fallbackBoundaryAnalysis.requiresManualReview;
+    const allowFallbackAutoSave = shouldAutoSave && !fallbackAutoSaveGate.blocked;
+
+    setExtractionNotices(Array.from(new Set(notices)));
+    setActiveDocumentStatus(fallbackHasWarnings ? 'completed_with_warnings' : 'completed');
     setScanStepIndex(3);
     setOcrProgressPercent(100);
 
@@ -1966,13 +2086,23 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         taxMode: fallbackReconstructed.detectedTaxMode,
         discountBasis: fallbackReconstructed.detectedDiscountBasis,
       },
-      shouldAutoSave,
+      allowFallbackAutoSave,
       {
         isSameDraftRescan,
         draftKey,
         forceNeedsReview: true,
       }
     );
+
+    const fallbackResolution = resolveBatchPersistenceOutcome({
+      shouldAutoSave,
+      persistedToMaster: allowFallbackAutoSave,
+      completedPages: completedPageCount + needsReviewPageCount,
+      failedPages: failedPageCount,
+      totalPages,
+      completedWithWarnings: true,
+      boundaryAnalysis: fallbackBoundaryAnalysis,
+    });
 
     return {
       shopName: fallbackParsed.shopName || fileName.replace(/\.[^.]+$/, ''),
@@ -1982,6 +2112,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       completedWithWarnings: true,
       completedPages: completedPageCount + needsReviewPageCount,
       failedPages: failedPageCount,
+      persistedToMaster: fallbackResolution.savedToMaster,
+      persistenceOutcome: fallbackResolution.persistenceOutcome,
+      boundaryAnalysis: fallbackBoundaryAnalysis,
+      persistenceGate: fallbackAutoSaveGate,
     };
   };
 
@@ -2084,6 +2218,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     completedWithWarnings?: boolean;
     completedPages?: number;
     failedPages?: number;
+    persistedToMaster?: boolean;
+    persistenceOutcome?: BatchPersistenceOutcome;
+    boundaryAnalysis?: MultiInvoiceBoundaryAnalysisResult;
+    persistenceGate?: Day6PersistenceGateResult;
   }> => {
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
     const isPdf = ext === 'pdf';
@@ -2093,6 +2231,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setUploadedFileType(isPdf ? 'PDF' : ext.toUpperCase());
     setExtractionNotices([]);
     setActivePageStates([]);
+    setActiveBoundaryAnalysis(null);
+    setInspectedBatchItem(null);
+    setIsBoundaryBannerCollapsed(false);
+    setPendingDuplicateSave(null);
     setActiveCurrentPageNumber(1);
     setActiveTotalPages(1);
     setActiveDocumentStatus('processing');
@@ -2130,6 +2272,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       const loadingTask = pdfjsLib.getDocument({ data: uint8Data });
       let pdf: pdfjsLib.PDFDocumentProxy | null = null;
       const previewThumbUrls: string[] = [];
+      const pageQrEvidenceMap = new Map<number, PageQrEvidence>();
 
       try {
         pdf = await loadingTask.promise;
@@ -2149,24 +2292,33 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   pageHeight: baseViewport.height,
                   items: textContent.items as any[],
                 });
-                // Capture a lightweight 1.0x preview thumbnail for the left-column viewer
-                // and immediately release the canvas so full-res 2.0x OCR buffers are never retained.
+                // Capture a lightweight 1.0x preview thumbnail for the left-column viewer.
+                // Guaranteed canvas cleanup runs in `finally` even if rendering throws.
+                // Avoid duplicate QR decoding: only decode QR at 1.0x when embedded text is sufficient
+                // (scanned pages immediately render at 2.0x and run QR decode once at higher clarity).
+                const embeddedTextSufficient = isEmbeddedPageTextSufficient(pageEvidence.formattedText);
                 const previewCanvas = document.createElement('canvas');
-                previewCanvas.width = baseViewport.width;
-                previewCanvas.height = baseViewport.height;
-                const pCtx = previewCanvas.getContext('2d');
-                if (pCtx) {
-                  pCtx.fillStyle = '#ffffff';
-                  pCtx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
-                  await page.render({
-                    canvasContext: pCtx,
-                    viewport: baseViewport,
-                    canvas: previewCanvas,
-                  } as any).promise;
-                  previewThumbUrls[pageNum - 1] = previewCanvas.toDataURL('image/jpeg', 0.72);
-                }
-                previewCanvas.width = 0;
-                previewCanvas.height = 0;
+                await withGuaranteedCanvasCleanup(previewCanvas, async (cv) => {
+                  cv.width = baseViewport.width;
+                  cv.height = baseViewport.height;
+                  const pCtx = cv.getContext('2d', { willReadFrequently: true });
+                  if (pCtx) {
+                    pCtx.fillStyle = '#ffffff';
+                    pCtx.fillRect(0, 0, cv.width, cv.height);
+                    await page.render({
+                      canvasContext: pCtx,
+                      viewport: baseViewport,
+                      canvas: cv,
+                    } as any).promise;
+                    if (shouldRunPreviewQrDecode(embeddedTextSufficient)) {
+                      const qrResult = decodeQrCodesFromCanvas(cv, { pageNumber: pageNum });
+                      if (qrResult.candidates.length > 0) {
+                        pageQrEvidenceMap.set(pageNum, qrResult);
+                      }
+                    }
+                    previewThumbUrls[pageNum - 1] = cv.toDataURL('image/jpeg', 0.72);
+                  }
+                });
                 return {
                   pageEvidence,
                   formattedText: pageEvidence.formattedText,
@@ -2182,12 +2334,23 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 const viewport = page.getViewport({ scale: 2.0 });
                 canvas.width = viewport.width;
                 canvas.height = viewport.height;
-                const ctx = canvas.getContext('2d');
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
                 let enhancedPageUrl = '';
                 if (ctx) {
                   ctx.fillStyle = '#ffffff';
                   ctx.fillRect(0, 0, canvas.width, canvas.height);
                   await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+                  // Single-pass 2.0x QR decode for scanned pages (skipped if an IRP QR was already decoded)
+                  const existingQr = pageQrEvidenceMap.get(pageNum);
+                  if (shouldRunHiResQrDecode(existingQr)) {
+                    const hiResQr = decodeQrCodesFromCanvas(canvas, { pageNumber: pageNum });
+                    if (
+                      hiResQr.irpCandidates.length > (existingQr?.irpCandidates.length ?? 0) ||
+                      hiResQr.candidates.length > (existingQr?.candidates.length ?? 0)
+                    ) {
+                      pageQrEvidenceMap.set(pageNum, hiResQr);
+                    }
+                  }
                   const rawPageUrl = canvas.toDataURL('image/jpeg', 0.9);
                   enhancedPageUrl = await enhanceImageForSharpOcr(rawPageUrl);
                   if (!previewThumbUrls[pageNum - 1]) {
@@ -2242,6 +2405,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           fileType: 'PDF',
           multipageResult,
           shouldAutoSave,
+          pageQrEvidenceMap,
           onProgress: handleSnapshotProgress,
         });
       } catch (err: unknown) {
@@ -2278,6 +2442,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       let enhancedDataUrl = await enhanceImageForSharpOcr(rawDataUrl);
       setPreviewImages([enhancedDataUrl]);
       setActivePageIndex(0);
+
+      // Day 6: Bounded QR decode on single image upload (temporary canvas released immediately)
+      const singleImageQrMap = new Map<number, PageQrEvidence>();
+      const singleQr = await decodeQrCodesFromDataUrl(rawDataUrl, { pageNumber: 1 });
+      if (singleQr.candidates.length > 0) {
+        singleImageQrMap.set(1, singleQr);
+      }
 
       const singleImageResult = await processMultipagePdfDocument(
         {
@@ -2319,6 +2490,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         fileType: ext.toUpperCase(),
         multipageResult: singleImageResult,
         shouldAutoSave,
+        pageQrEvidenceMap: singleImageQrMap,
         onProgress: handleSnapshotProgress,
       });
     }
@@ -2335,7 +2507,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     if (itemsToRun.length === 0) return;
     setIsProcessing(true);
     let completedCount = 0;
-    let warningCount = 0;
+    let savedCount = 0;
+    let blockedOrReviewCount = 0;
 
     try {
       for (let i = 0; i < itemsToRun.length; i++) {
@@ -2388,24 +2561,40 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             }
           );
 
+          const resolution = resolveBatchPersistenceOutcome({
+            shouldAutoSave: shouldSave,
+            persistedToMaster: Boolean(summary.persistedToMaster),
+            completedPages: summary.completedPages ?? 1,
+            failedPages: summary.failedPages ?? 0,
+            completedWithWarnings: Boolean(summary.completedWithWarnings),
+            boundaryAnalysis: summary.boundaryAnalysis ?? null,
+          });
+
           completedCount++;
-          if (summary.completedWithWarnings) {
-            warningCount++;
+          if (resolution.savedToMaster) {
+            savedCount++;
           }
+          if (
+            resolution.status === 'completed_with_warnings' ||
+            resolution.persistenceOutcome === 'save_blocked' ||
+            resolution.persistenceOutcome === 'manual_review_required' ||
+            resolution.persistenceOutcome === 'partially_completed'
+          ) {
+            blockedOrReviewCount++;
+          }
+
           setBatchQueue((prev) =>
             prev.map((q) =>
               q.id === item.id
                 ? {
                     ...q,
-                    status: summary.completedWithWarnings ? 'completed_with_warnings' : 'completed',
+                    status: resolution.status,
                     progress: 100,
-                    stageLabel: summary.completedWithWarnings
-                      ? `Completed with warnings (${summary.completedPages ?? 1} page(s) extracted${
-                          summary.failedPages ? `, ${summary.failedPages} failed` : ''
-                        }) — Review required`
-                      : shouldSave
-                      ? 'Added to Master Excel Sheet'
-                      : 'Scan Complete',
+                    stageLabel: resolution.stageLabel,
+                    persistenceOutcome: resolution.persistenceOutcome,
+                    savedToMaster: resolution.savedToMaster,
+                    boundaryAnalysis: summary.boundaryAnalysis,
+                    reviewReasons: resolution.reviewReasons,
                     extractedSummary: summary,
                   }
                 : q
@@ -2413,13 +2602,24 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           );
         } catch (fileErr: any) {
           const errMsg = fileErr?.message || 'Failed to scan invoice';
+          const failedResolution = resolveBatchPersistenceOutcome({
+            shouldAutoSave: false,
+            persistedToMaster: false,
+            completedPages: 0,
+            failedPages: 1,
+            completedWithWarnings: true,
+            errorMessage: errMsg,
+          });
           setBatchQueue((prev) =>
             prev.map((q) =>
               q.id === item.id
                 ? {
                     ...q,
-                    status: 'error',
-                    stageLabel: `Error: ${errMsg}`,
+                    status: failedResolution.status,
+                    persistenceOutcome: failedResolution.persistenceOutcome,
+                    savedToMaster: false,
+                    stageLabel: failedResolution.stageLabel,
+                    reviewReasons: failedResolution.reviewReasons,
                     errorMessage: errMsg,
                   }
                 : q
@@ -2430,26 +2630,32 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
       const failedCount = itemsToRun.length - completedCount;
       if (itemsToRun.length > 1) {
-        if (failedCount > 0 || warningCount > 0) {
+        if (failedCount > 0 || blockedOrReviewCount > 0) {
           showToast(
-            `Batch finished: ${completedCount} of ${itemsToRun.length} scanned${
-              warningCount > 0 ? ` (${warningCount} with page warnings)` : ''
-            }; ${failedCount} failed — review notices.`
+            `Batch finished: ${savedCount} saved to Master Sheet, ${blockedOrReviewCount} requiring manual review/save-blocked, ${failedCount} failed.`
+          );
+        } else if (savedCount > 0) {
+          showToast(
+            `Batch complete: ${savedCount} of ${itemsToRun.length} invoices scanned & added to Master Sheet!`
           );
         } else if (completedCount > 0) {
           showToast(
-            `Batch complete: ${completedCount} of ${itemsToRun.length} invoices scanned & added to Master Sheet!`
+            `Batch complete: ${completedCount} of ${itemsToRun.length} invoices scanned — manual review required before saving.`
           );
         }
       } else if (itemsToRun.length === 1) {
         if (completedCount === 1) {
-          if (warningCount > 0) {
+          if (blockedOrReviewCount > 0 && savedCount === 0) {
             showToast(
-              `Scanned "${itemsToRun[0].fileName}" with page-level warnings — check Extraction Notice below.`
+              `Scanned "${itemsToRun[0].fileName}" — manual review required before saving (see Review Notice below).`
+            );
+          } else if (blockedOrReviewCount > 0) {
+            showToast(
+              `Scanned "${itemsToRun[0].fileName}" with review warnings — check Extraction Notice below.`
             );
           } else {
             showToast(
-              autoAppendToMaster
+              savedCount > 0
                 ? `Scanned "${itemsToRun[0].fileName}" & added 1 row to Master Sheet!`
                 : `Scanned "${itemsToRun[0].fileName}" — review details below.`
             );
@@ -2548,17 +2754,20 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   const handleRemoveQueueItem = (itemId: string) => {
     setBatchQueue((prev) => prev.filter((q) => q.id !== itemId));
+    setInspectedBatchItem((prev) => (prev?.itemId === itemId ? null : prev));
   };
 
   const handleClearCompletedQueueItems = () => {
     setBatchQueue((prev) =>
       prev.filter((q) => q.status !== 'completed' && q.status !== 'completed_with_warnings')
     );
+    setInspectedBatchItem(null);
   };
 
   const handleClearAllQueueItems = () => {
     if (isProcessing) return;
     setBatchQueue([]);
+    setInspectedBatchItem(null);
   };
 
   const handleLoadSampleBatchQueue = async () => {
@@ -2784,6 +2993,38 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   const effectiveSaveSubtotal = extractedSubtotal !== null ? extractedSubtotal : calculatedSubtotal;
   const effectiveSaveGrandTotal = extractedGrandTotal !== null ? extractedGrandTotal : calculatedGrandTotal;
 
+  // Day 6: Live QR/OCR re-evaluation for single-invoice edits (never clears multi-invoice/same-page/ambiguous blocks)
+  const liveBoundaryAnalysis = useMemo(
+    () =>
+      reevaluateBoundaryAnalysisWithEditorFields(activeBoundaryAnalysis, {
+        supplierGstin: sellerGstin.trim() || undefined,
+        buyerGstin: buyerGstin.trim() || undefined,
+        invoiceNumber: invoiceNumber.trim() || undefined,
+        invoiceDate: billDate.trim() || undefined,
+        documentType: voucherType.trim() || undefined,
+        irn: irn.trim() || undefined,
+        grandTotal: effectiveSaveGrandTotal > 0 ? effectiveSaveGrandTotal : undefined,
+        hsnCodes: billItems.map((it) => it.hsnSac?.trim()).filter(Boolean) as string[],
+      }),
+    [
+      activeBoundaryAnalysis,
+      sellerGstin,
+      buyerGstin,
+      invoiceNumber,
+      billDate,
+      voucherType,
+      irn,
+      effectiveSaveGrandTotal,
+      billItems,
+    ]
+  );
+
+  // Central deterministic Day 6 persistence gate for active scanner draft
+  const activePersistenceGate = useMemo(
+    () => evaluateDay6PersistenceGate(liveBoundaryAnalysis, { action: 'manual_save' }),
+    [liveBoundaryAnalysis]
+  );
+
   // Update Line Item in Editor (decimal-safe, IGST/CGST+SGST aware, tracks manualEditedFields)
   const handleUpdateItem = (id: string, field: keyof NoSQLBillItem, rawVal: string) => {
     const itemIdx = billItems.findIndex((it) => it.id === id);
@@ -2959,11 +3200,25 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       return;
     }
 
+    // Central Day 6 release gate: block saving multi-invoice, QR mismatch, same-page multi-invoice, or ambiguous drafts
+    const manualSaveGate = evaluateDay6PersistenceGate(liveBoundaryAnalysis, {
+      action: 'manual_save',
+    });
+    if (manualSaveGate.blocked) {
+      setPendingDuplicateSave(null);
+      setIsBoundaryBannerCollapsed(false);
+      showToast(manualSaveGate.userFacingMessage);
+      return;
+    }
+
     const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const resolvedShopName = shopName.trim() || 'Shop / Vendor';
     const resolvedInvoiceNumber = invoiceNumber.trim() || `INV-${Date.now().toString().slice(-5)}`;
 
-    const autoNeedsReview = currentBillAudit.status !== 'VERIFIED' || (confidenceScore || 100) < 85;
+    const autoNeedsReview =
+      currentBillAudit.status !== 'VERIFIED' ||
+      (confidenceScore || 100) < 85 ||
+      Boolean(liveBoundaryAnalysis?.requiresManualReview);
     const initialApproval: BillApprovalStatus =
       currentFirmRole === 'Staff'
         ? 'Pending Review'
@@ -3043,6 +3298,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   const handleMergePendingIntoExistingBill = () => {
     if (!pendingDuplicateSave) return;
+    const mergeGate = evaluateDay6PersistenceGate(liveBoundaryAnalysis, { action: 'manual_save' });
+    if (mergeGate.blocked) {
+      setPendingDuplicateSave(null);
+      setIsBoundaryBannerCollapsed(false);
+      showToast(mergeGate.userFacingMessage);
+      return;
+    }
     const { newBill, existingBill } = pendingDuplicateSave;
 
     const mergedItems: NoSQLBillItem[] = [
@@ -3110,6 +3372,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   const handleReplaceExistingBillWithPending = () => {
     if (!pendingDuplicateSave) return;
+    const replaceGate = evaluateDay6PersistenceGate(liveBoundaryAnalysis, { action: 'manual_save' });
+    if (replaceGate.blocked) {
+      setPendingDuplicateSave(null);
+      setIsBoundaryBannerCollapsed(false);
+      showToast(replaceGate.userFacingMessage);
+      return;
+    }
     const { newBill, existingBill } = pendingDuplicateSave;
     const updatedRecord: NoSQLBillRecord = {
       ...newBill,
@@ -3129,6 +3398,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   const handleForceAddPendingDuplicate = () => {
     if (!pendingDuplicateSave) return;
+    const forceGate = evaluateDay6PersistenceGate(liveBoundaryAnalysis, { action: 'manual_save' });
+    if (forceGate.blocked) {
+      setPendingDuplicateSave(null);
+      setIsBoundaryBannerCollapsed(false);
+      showToast(forceGate.userFacingMessage);
+      return;
+    }
     const { newBill } = pendingDuplicateSave;
     setSavedBills((prev) => [newBill, ...prev]);
     if (currentUser) {
@@ -3674,6 +3950,18 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       showToast('Role restriction: Only Owner/CA or Reviewer can Approve or Reject bills.');
       return;
     }
+    if (newStatus === 'Approved') {
+      const associatedAnalysis =
+        billBoundaryAnalysisMapRef.current.get(billId) ||
+        (activeDraftIdentityRef.current === billId ? liveBoundaryAnalysis : null);
+      const approvalGate = evaluateDay6PersistenceGate(associatedAnalysis, {
+        action: 'approval',
+      });
+      if (approvalGate.blocked) {
+        showToast(approvalGate.userFacingMessage);
+        return;
+      }
+    }
     const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
     setSavedBills((prev) =>
       prev.map((b) => {
@@ -3710,6 +3998,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     const target = savedBills.find((b) => b.id === billId);
     if (!target) return;
     activeDraftIdentityRef.current = target.id;
+    setActiveBoundaryAnalysis(billBoundaryAnalysisMapRef.current.get(billId) ?? null);
+    setInspectedBatchItem(null);
+    setIsBoundaryBannerCollapsed(false);
+    setPendingDuplicateSave(null);
     setUploadedFileName(target.fileName);
     setShopName(target.shopName);
     setSellerGstin(target.sellerGstin);
@@ -5252,13 +5544,17 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                               {isItemDone && (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-500">
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  Completed
+                                  {item.savedToMaster ? 'Saved to Sheet' : 'Review Required'}
                                 </span>
                               )}
                               {isItemWarning && (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-500">
                                   <AlertTriangle className="w-3.5 h-3.5" />
-                                  Completed with Warnings
+                                  {item.persistenceOutcome === 'save_blocked'
+                                    ? 'Save Blocked — Review'
+                                    : item.persistenceOutcome === 'partially_completed'
+                                    ? 'Partially Completed'
+                                    : 'Manual Review Required'}
                                 </span>
                               )}
                               {isItemError && (
@@ -5319,26 +5615,64 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
                           {/* Stage Label & Extracted Summary */}
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 mt-2 text-[11px]">
-                            <span className="text-[var(--text-muted)] truncate">{item.stageLabel}</span>
-                            {item.extractedSummary && (
-                              <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[11px]">
-                                <span className="font-sans font-semibold text-[var(--text-main)] truncate max-w-[180px]">
-                                  {item.extractedSummary.shopName}
-                                </span>
-                                <span className="text-[var(--text-muted)]">•</span>
-                                <span className="text-[var(--text-muted)]">
-                                  #{item.extractedSummary.invoiceNumber}
-                                </span>
-                                <span className="text-[var(--text-muted)]">•</span>
-                                <span className="text-[var(--text-muted)]">
-                                  {item.extractedSummary.itemCount} {item.extractedSummary.itemCount === 1 ? 'item' : 'items'}
-                                </span>
-                                <span className="text-[var(--text-muted)]">•</span>
-                                <span className="font-bold text-emerald-500">
-                                  ₹{item.extractedSummary.grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                </span>
-                              </div>
-                            )}
+                            <span className="text-[var(--text-muted)] truncate" title={item.stageLabel}>
+                              {item.stageLabel}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[11px]">
+                              {item.boundaryAnalysis &&
+                                (item.boundaryAnalysis.hasMultipleInvoiceGroups ||
+                                  item.boundaryAnalysis.hasQrMismatch ||
+                                  item.boundaryAnalysis.hasMultipleInvoicesOnSamePage ||
+                                  item.boundaryAnalysis.requiresManualReview) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!item.boundaryAnalysis) return;
+                                      const isolated = selectBatchItemForInspection(
+                                        {
+                                          editorBoundaryAnalysis: activeBoundaryAnalysis,
+                                          inspectedBatchItem,
+                                        },
+                                        {
+                                          itemId: item.id,
+                                          fileName: item.fileName,
+                                          analysis: item.boundaryAnalysis,
+                                        }
+                                      );
+                                      setInspectedBatchItem(isolated.inspectedBatchItem);
+                                    }}
+                                    className="font-sans text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 cursor-pointer"
+                                    title="Inspect preserved boundary & QR review details for this file (read-only preview)"
+                                  >
+                                    Inspect {item.boundaryAnalysis.proposedGroups.length} Draft Group
+                                    {item.boundaryAnalysis.proposedGroups.length === 1 ? '' : 's'}
+                                  </button>
+                                )}
+                              {item.extractedSummary && (
+                                <>
+                                  <span className="font-sans font-semibold text-[var(--text-main)] truncate max-w-[180px]">
+                                    {item.extractedSummary.shopName}
+                                  </span>
+                                  <span className="text-[var(--text-muted)]">•</span>
+                                  <span className="text-[var(--text-muted)]">
+                                    #{item.extractedSummary.invoiceNumber}
+                                  </span>
+                                  <span className="text-[var(--text-muted)]">•</span>
+                                  <span className="text-[var(--text-muted)]">
+                                    {item.extractedSummary.itemCount}{' '}
+                                    {item.extractedSummary.itemCount === 1 ? 'item' : 'items'}
+                                  </span>
+                                  <span className="text-[var(--text-muted)]">•</span>
+                                  <span className="font-bold text-emerald-500">
+                                    ₹
+                                    {item.extractedSummary.grandTotal.toLocaleString('en-IN', {
+                                      minimumFractionDigits: 2,
+                                      maximumFractionDigits: 2,
+                                    })}
+                                  </span>
+                                </>
+                              )}
+                            </div>
                           </div>
 
                           {/* Page-by-Page Status Strip for Multipage PDFs */}
@@ -5500,6 +5834,197 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 </div>
               </div>
             )}
+
+            {/* Read-Only Batch Queue Item Inspection Drawer (strictly isolated from active editor persistence gate) */}
+            {!isProcessing && inspectedBatchItem && (
+              <div className="rounded-2xl border border-indigo-500/40 bg-indigo-500/5 p-4 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-indigo-700 dark:text-indigo-300">
+                      Batch Queue Read-Only Inspection: {inspectedBatchItem.fileName} (
+                      {inspectedBatchItem.analysis.proposedGroups.length}{' '}
+                      {inspectedBatchItem.analysis.proposedGroups.length === 1 ? 'Draft Group' : 'Draft Groups'})
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md border border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold">
+                      Read-Only Batch Preview — Does Not Change Active Editor or Save Gate
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectedBatchItem(null)}
+                    className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] px-2 py-0.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-card)] cursor-pointer"
+                  >
+                    Close Batch Preview
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {inspectedBatchItem.analysis.proposedGroups.map((group) => (
+                    <div
+                      key={group.groupId}
+                      className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3 space-y-1 text-xs"
+                    >
+                      <div className="font-semibold text-[var(--text-main)]">
+                        Draft #{group.groupIndex + 1} · Pages {group.sourcePageNumbers.join(', ')}
+                        {group.detectedHeaderSummary.invoiceNumber
+                          ? ` (${group.detectedHeaderSummary.invoiceNumber})`
+                          : ''}
+                      </div>
+                      {group.qrCandidates.length > 0 && (
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          {group.qrOcrComparison.summaryMessage}
+                        </div>
+                      )}
+                      {group.reviewReasons.length > 0 && (
+                        <ul className="list-disc pl-4 text-[11px] text-amber-700 dark:text-amber-300 space-y-0.5">
+                          {group.reviewReasons.slice(0, 3).map((r, rIdx) => (
+                            <li key={rIdx}>{r}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Day 6 Transient Multi-Invoice Draft Groups & Independent e-Invoice QR Evidence */}
+            {!isProcessing &&
+              liveBoundaryAnalysis &&
+              (activePersistenceGate.blocked ||
+                liveBoundaryAnalysis.hasMultipleInvoiceGroups ||
+                liveBoundaryAnalysis.requiresManualReview ||
+                liveBoundaryAnalysis.proposedGroups.some((g) => g.qrCandidates.length > 0)) && (
+                <div
+                  className={`rounded-2xl border p-4 space-y-3 ${
+                    activePersistenceGate.blocked ||
+                    liveBoundaryAnalysis.hasQrMismatch ||
+                    liveBoundaryAnalysis.hasMultipleInvoicesOnSamePage ||
+                    liveBoundaryAnalysis.requiresManualReview
+                      ? 'border-amber-500/40 bg-amber-500/5'
+                      : 'border-[var(--border-color)] bg-[var(--bg-card)]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold">
+                        Invoice Boundaries &amp; QR Evidence ({liveBoundaryAnalysis.proposedGroups.length}{' '}
+                        {liveBoundaryAnalysis.proposedGroups.length === 1 ? 'Draft Group' : 'Draft Groups'})
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-muted)] text-[10px] font-semibold">
+                        Draft Only — Not Auto-Saved / Not Auto-Approved
+                      </span>
+                      {activePersistenceGate.blocked && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-[10px]">
+                          <AlertTriangle className="w-3 h-3" />
+                          Save &amp; Approval Blocked Pending Review
+                        </span>
+                      )}
+                      {!activePersistenceGate.blocked && liveBoundaryAnalysis.requiresManualReview && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-semibold text-[10px]">
+                          <AlertTriangle className="w-3 h-3" />
+                          Needs Review
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsBoundaryBannerCollapsed((prev) => !prev)}
+                      className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] px-2 py-0.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-card)] cursor-pointer"
+                    >
+                      {isBoundaryBannerCollapsed ? 'Expand Details' : 'Collapse Details'}
+                    </button>
+                  </div>
+
+                  {activePersistenceGate.blocked && (
+                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+                      <div className="font-bold">{activePersistenceGate.userFacingMessage}</div>
+                      {liveBoundaryAnalysis.hasMultipleInvoiceGroups && (
+                        <p className="text-[11px] opacity-90">
+                          Original PDF pages ({liveBoundaryAnalysis.preservedPageNumbers.join(', ')}) and
+                          all page-level OCR evidence remain preserved below for review. The editor preview
+                          below is NOT split into individual invoices yet — upload each invoice separately
+                          before saving to the Master Sheet.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {!isBoundaryBannerCollapsed && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {liveBoundaryAnalysis.proposedGroups.map((group) => (
+                        <div
+                          key={group.groupId}
+                          className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3 space-y-1.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="font-semibold text-[var(--text-main)]">
+                              Draft #{group.groupIndex + 1} · Pages {group.sourcePageNumbers.join(', ')}
+                              {group.detectedHeaderSummary.invoiceNumber
+                                ? ` (${group.detectedHeaderSummary.invoiceNumber})`
+                                : ''}
+                            </div>
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+                                group.needsReview
+                                  ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                                  : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                              }`}
+                            >
+                              {group.needsReview ? 'Needs Review' : group.boundaryDecision.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+
+                          {group.qrCandidates.length > 0 && (
+                            <div
+                              className={`rounded-lg border p-2 text-[11px] space-y-1 ${
+                                group.qrOcrComparison.status === 'mismatch' ||
+                                group.qrOcrComparison.status === 'multiple_irp_qrs'
+                                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                                  : 'border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-main)]'
+                              }`}
+                            >
+                              <div className="font-semibold">{group.qrOcrComparison.summaryMessage}</div>
+                              {group.qrOcrComparison.conflictingFields.length > 0 && (
+                                <ul className="list-disc pl-4 space-y-0.5">
+                                  {group.qrOcrComparison.conflictingFields.map((c) => (
+                                    <li key={c.field}>
+                                      <span className="font-mono">{c.field}</span>: Printed OCR &ldquo;{c.printedValue}&rdquo; vs QR &ldquo;{c.qrValue}&rdquo;
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          )}
+
+                          {group.reviewReasons.length > 0 && (
+                            <ul className="list-disc pl-4 text-[11px] text-amber-700 dark:text-amber-300 space-y-0.5">
+                              {group.reviewReasons.slice(0, 3).map((r, rIdx) => (
+                                <li key={rIdx}>{r}</li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {previewImages.length > 0 && group.sourcePageNumbers[0] && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActivePageIndex(
+                                  Math.max(0, Math.min(previewImages.length - 1, group.sourcePageNumbers[0] - 1))
+                                )
+                              }
+                              className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                            >
+                              {liveBoundaryAnalysis.hasMultipleInvoiceGroups
+                                ? `Preview Page ${group.sourcePageNumbers[0]} (viewer only — editor is not split)`
+                                : `Jump viewer to Page ${group.sourcePageNumbers[0]}`}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
             {/* Visible Extraction Fallback / Timeout / Page-Cap Notices */}
             {!isProcessing && extractionNotices.length > 0 && (
@@ -6509,10 +7034,28 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                     <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2">
                       <button
                         onClick={handleSaveCurrentToMasterSheet}
-                        className="w-full sm:w-auto min-h-[44px] flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md shadow-indigo-500/20 cursor-pointer"
+                        aria-disabled={activePersistenceGate.blocked}
+                        title={
+                          activePersistenceGate.blocked
+                            ? activePersistenceGate.userFacingMessage
+                            : 'Add current verified invoice row to Master Sheet'
+                        }
+                        className={`w-full sm:w-auto min-h-[44px] flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold shadow-md cursor-pointer ${
+                          activePersistenceGate.blocked
+                            ? 'bg-amber-600/80 hover:bg-amber-600 text-white shadow-amber-500/20'
+                            : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-indigo-500/20'
+                        }`}
                       >
-                        <Plus className="w-4 h-4" />
-                        <span>Add Bill Row to Sheet</span>
+                        {activePersistenceGate.blocked ? (
+                          <AlertTriangle className="w-4 h-4" />
+                        ) : (
+                          <Plus className="w-4 h-4" />
+                        )}
+                        <span>
+                          {activePersistenceGate.blocked
+                            ? 'Save Blocked — Review Required'
+                            : 'Add Bill Row to Sheet'}
+                        </span>
                       </button>
                       <button
                         onClick={handleExportMasterExcelXlsx}
@@ -6523,6 +7066,16 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                       </button>
                     </div>
                   </div>
+
+                  {activePersistenceGate.blocked && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+                      <span>{activePersistenceGate.userFacingMessage}</span>
+                    </div>
+                  )}
 
                   {/* Duplicate Invoice Warning & Merge Suggestion Banner */}
                   {pendingDuplicateSave && (
