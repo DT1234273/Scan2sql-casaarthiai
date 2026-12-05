@@ -24,7 +24,6 @@ export const SAMPLE_TEST_FILES: SampleTestFileSpec[] = [
     recommendedMode: 'normal_user',
     tiltDegrees: -2.0,
     previewNote: 'Extracts all 4 products (Product 1..Product 4) + Invoice GM-DEMO-1042',
-    assetUrl: '/assets/aistudio/LedgerSutra_Demo_Bill_1_27a47ace.jpg',
   },
   {
     id: 'user-demo-bill-2-pdf',
@@ -37,7 +36,6 @@ export const SAMPLE_TEST_FILES: SampleTestFileSpec[] = [
     recommendedMode: 'normal_user',
     tiltDegrees: 2.0,
     previewNote: 'Extracts all 3 products (Product 1..Product 3) + GST ₹165.06 + Invoice CE-TEST-2088',
-    assetUrl: '/assets/aistudio/LedgerSutra_Demo_Bill_2_8e170f21.pdf',
   },
   {
     id: 'adi-thedi-grocery-img',
@@ -115,8 +113,87 @@ interface ReceiptRenderConfig {
   stampText?: string;
 }
 
-function getReceiptConfig(id: string): ReceiptRenderConfig {
+export function getReceiptConfig(id: string): ReceiptRenderConfig {
   switch (id) {
+    case 'user-demo-bill-1-jpg':
+      return {
+        width: 900,
+        height: 1180,
+        tiltDegrees: -2.0,
+        paperTint: '#faf8f2',
+        headerLines: [
+          'GREEN MART GROCERY & SUPERMARKET',
+          'Shop 12, Link Road, Koramangala, Bengaluru - 560034',
+          'GSTIN: 29AABCG4321M1Z7   Phone: 080-41235588',
+        ],
+        metaLines: [
+          'TAX INVOICE / RETAIL CASH MEMO',
+          'Invoice No: GM-DEMO-1042        Date: 2026-10-28',
+          'Payment Mode: UPI               Counter: POS-02',
+        ],
+        tableHeader: 'ITEM DESCRIPTION                 QTY    RATE     AMOUNT',
+        itemLines: [
+          '1. India Gate Basmati Rice 1kg    1    145.00    145.00',
+          '2. Amul Taaza Toned Milk 1L       2     54.00    108.00',
+          '3. Madhur Pure Sugar 1kg          1     55.00     55.00',
+          '4. Red Label Natural Care Tea     1    115.00    115.00',
+        ],
+        footerLines: [
+          'Subtotal (Taxable Value):               Rs.  402.86',
+          'CGST (2.5%):                            Rs.   10.07',
+          'SGST (2.5%):                            Rs.   10.07',
+          'GRAND TOTAL:                            Rs.  423.00',
+          'Thank You for Shopping at Green Mart Grocery!',
+        ],
+        pdfTextLines: [],
+        stampText: 'PAID UPI',
+      };
+
+    case 'user-demo-bill-2-pdf':
+      return {
+        width: 960,
+        height: 1260,
+        tiltDegrees: 2.0,
+        paperTint: '#ffffff',
+        headerLines: [
+          'CITY ELECTRONICS & ACCESSORIES',
+          '45, Nehru Place Commercial Complex, New Delhi - 110019',
+          'GSTIN: 07AABCC8821K1Z4   State: 07-Delhi',
+        ],
+        metaLines: [
+          'TAX INVOICE (B2B / RETAIL GST BILL)',
+          'Invoice No: CE-TEST-2088        Date: 2026-10-29',
+          'Payment Mode: Card              Sales Exec: Desk-03',
+        ],
+        tableHeader: 'DESCRIPTION (HSN)                QTY    RATE     AMOUNT',
+        itemLines: [
+          '1. Braided USB-C Fast Cable 8544  1    249.00    249.00',
+          '2. Wireless Optical Mouse 8471    1    499.00    499.00',
+          '3. Tempered Glass Screen Guard    1    169.00    169.00',
+        ],
+        footerLines: [
+          'Total Taxable Value:                    Rs.  917.00',
+          'CGST @ 9%:                              Rs.   82.53',
+          'SGST @ 9%:                              Rs.   82.53',
+          'GRAND TOTAL:                            Rs. 1082.06',
+        ],
+        pdfTextLines: [
+          'CITY ELECTRONICS & ACCESSORIES',
+          'GSTIN: 07AABCC8821K1Z4   State: 07-Delhi',
+          'TAX INVOICE',
+          'Invoice No: CE-TEST-2088        Date: 2026-10-29',
+          'ITEM DESCRIPTION                 HSN    QTY    RATE     AMOUNT',
+          '1. Braided USB-C Fast Cable      8544   1      249.00   249.00',
+          '2. Wireless Optical Mouse        8471   1      499.00   499.00',
+          '3. Tempered Glass Screen Guard   7007   1      169.00   169.00',
+          'Subtotal: Rs. 917.00',
+          'CGST (9%): Rs. 82.53',
+          'SGST (9%): Rs. 82.53',
+          'Grand Total: Rs. 1082.06',
+        ],
+        stampText: 'GST PAID',
+      };
+
     case 'adi-thedi-grocery-img':
       return {
         width: 900,
@@ -569,17 +646,82 @@ function buildPdfFromCanvasAndText(canvas: HTMLCanvasElement, textLines: string[
   return finalPdf;
 }
 
+export function isValidSampleBinaryPayload(
+  bytes: Uint8Array,
+  expectedType: 'PNG' | 'JPG' | 'PDF' | 'IMAGE'
+): boolean {
+  if (!bytes || bytes.length < 16) return false;
+  // Reject HTML fallback responses (e.g. <!DOCTYPE html> or <html>)
+  const headAscii = String.fromCharCode(...bytes.slice(0, 15)).trimStart().toLowerCase();
+  if (headAscii.startsWith('<!doctype') || headAscii.startsWith('<html') || headAscii.startsWith('<?xml')) {
+    return false;
+  }
+  const isPdf =
+    bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46; // %PDF
+  const isPng =
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47; // \x89PNG
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff; // \xFF\xD8\xFF
+  const isBmp = bytes[0] === 0x42 && bytes[1] === 0x4d; // BM
+  const isWebp =
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50; // RIFF....WEBP
+
+  if (expectedType === 'PDF') return isPdf;
+  if (expectedType === 'PNG') return isPng;
+  if (expectedType === 'JPG') return isJpeg;
+  return isPng || isJpeg || isBmp || isWebp;
+}
+
+export function isValidRasterImageDataUrl(dataUrl: string): boolean {
+  if (!dataUrl || typeof dataUrl !== 'string') return false;
+  const trimmed = dataUrl.trim();
+  const match = /^data:image\/(png|jpeg|jpg|webp|bmp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+  if (!match) return false;
+  const b64 = match[2].replace(/\s+/g, '');
+  if (b64.length < 24) return false;
+  try {
+    const sampleChunk = b64.slice(0, 64);
+    const binStr =
+      typeof atob === 'function'
+        ? atob(sampleChunk)
+        : Buffer.from(sampleChunk, 'base64').toString('binary');
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    return isValidSampleBinaryPayload(bytes, 'IMAGE');
+  } catch {
+    return false;
+  }
+}
+
 export async function generateSampleTestFile(spec: SampleTestFileSpec): Promise<File> {
   if (spec.assetUrl) {
-    const res = await fetch(spec.assetUrl);
-    const blob = await res.blob();
-    const mime =
-      spec.fileType === 'PDF'
-        ? 'application/pdf'
-        : spec.fileType === 'JPG'
-          ? 'image/jpeg'
-          : 'image/png';
-    return new File([blob], spec.fileName, { type: mime });
+    try {
+      const res = await fetch(spec.assetUrl);
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !contentType.includes('text/html')) {
+        const arrayBuf = await res.arrayBuffer();
+        const bytes = new Uint8Array(arrayBuf);
+        if (isValidSampleBinaryPayload(bytes, spec.fileType)) {
+          const mime =
+            spec.fileType === 'PDF'
+              ? 'application/pdf'
+              : spec.fileType === 'JPG'
+                ? 'image/jpeg'
+                : 'image/png';
+          return new File([bytes as unknown as BlobPart], spec.fileName, { type: mime });
+        }
+      }
+    } catch {
+      // Fall back to deterministic canvas / PDF generation below
+    }
   }
 
   const config = getReceiptConfig(spec.id);
@@ -590,13 +732,18 @@ export async function generateSampleTestFile(spec: SampleTestFileSpec): Promise<
     const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
     return new File([blob], spec.fileName, { type: 'application/pdf' });
   } else {
+    const targetMime = spec.fileType === 'JPG' ? 'image/jpeg' : 'image/png';
     const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((b) => {
-        if (b) resolve(b);
-        else reject(new Error('Failed to create PNG blob'));
-      }, 'image/png');
+      canvas.toBlob(
+        (b) => {
+          if (b) resolve(b);
+          else reject(new Error(`Failed to create ${spec.fileType} blob`));
+        },
+        targetMime,
+        spec.fileType === 'JPG' ? 0.92 : undefined
+      );
     });
-    return new File([blob], spec.fileName, { type: 'image/png' });
+    return new File([blob], spec.fileName, { type: targetMime });
   }
 }
 

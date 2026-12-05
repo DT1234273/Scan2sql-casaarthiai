@@ -107,6 +107,7 @@ import {
   SampleTestFileSpec,
   generateSampleTestFile,
   downloadSampleTestFile,
+  isValidRasterImageDataUrl,
 } from './sampleTestFiles';
 import {
   auditBillDraftOrRecord,
@@ -523,6 +524,10 @@ async function recognizePageTextOptimal(
   pageNumber = 1,
   onProgress?: (progress: number) => void
 ): Promise<TesseractPageEvidence> {
+  if (!isValidRasterImageDataUrl(imageSource)) {
+    throw new Error('Invalid or unreadable image payload for local Tesseract OCR.');
+  }
+
   let worker: Tesseract.Worker | null = null;
   try {
     worker = await Tesseract.createWorker(lang, 1, {
@@ -531,6 +536,8 @@ async function recognizePageTextOptimal(
           onProgress(m.progress);
         }
       },
+      // Suppress synchronous throw inside Tesseract worker.onmessage so promise rejection is handled cleanly by try/catch
+      errorHandler: () => {},
     });
     await worker.setParameters({
       tessedit_pageseg_mode: '4' as any,
@@ -543,8 +550,12 @@ async function recognizePageTextOptimal(
     if (structured.text.length >= 15) {
       return structured;
     }
-  } catch {
-    // Fallback to default recognize below
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err || '');
+    if (/attempting to read image|unreadable image/i.test(errMsg)) {
+      throw new Error('Error attempting to read image.');
+    }
+    // Fallback to default recognize below only for non-image-corruption errors
   } finally {
     if (worker) {
       try {
@@ -561,6 +572,7 @@ async function recognizePageTextOptimal(
         onProgress(m.progress);
       }
     },
+    errorHandler: () => {},
   });
   return buildTesseractPageEvidence({
     pageNumber,
@@ -919,6 +931,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     }
     return [];
   });
+  const savedBillsRef = useRef<NoSQLBillRecord[]>(savedBills);
+  savedBillsRef.current = savedBills;
+  const [activeAutoSavedBillId, setActiveAutoSavedBillId] = useState<string | null>(null);
 
   const [savedDocuments, setSavedDocuments] = useState<SavedDocumentRecord[]>(() => {
     try {
@@ -1567,6 +1582,32 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           ...persistedExtended,
           ...(Object.keys(nextFieldEvidence).length > 0 ? { fieldEvidence: nextFieldEvidence } : {}),
         };
+        const normalizedInv = newBill.invoiceNumber.trim().toLowerCase();
+        const normalizedShop = newBill.shopName.trim().toLowerCase();
+        const normalizedGstin = (newBill.sellerGstin || '').trim().toUpperCase();
+        const matchingBills = savedBillsRef.current.filter((b) => {
+          if ((b.clientId || DEFAULT_CLIENT_ID) !== (activeClientId || DEFAULT_CLIENT_ID)) {
+            return false;
+          }
+          if (b.invoiceNumber.trim().toLowerCase() !== normalizedInv) return false;
+          const bGstin = (b.sellerGstin || '').trim().toUpperCase();
+          if (normalizedGstin && bGstin && normalizedGstin === bGstin) return true;
+          return b.shopName.trim().toLowerCase() === normalizedShop;
+        });
+
+        if (matchingBills.length > 0) {
+          setActiveAutoSavedBillId(null);
+          setPendingDuplicateSave({
+            newBill,
+            existingBill: matchingBills[0],
+            matchCount: matchingBills.length,
+          });
+          return { persistedToMaster: false, duplicateDetected: true };
+        }
+
+        setPendingDuplicateSave(null);
+        setActiveAutoSavedBillId(newBill.id);
+        savedBillsRef.current = [newBill, ...savedBillsRef.current];
         setSavedBills((prev) => [newBill, ...prev]);
         markBillsAsRecentlyAdded([newBill.id]);
 
@@ -1575,7 +1616,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           saveDocumentToUserAccount(activeUid, newDoc, activeClientId);
           saveBillToUserAccount(activeUid, newBill, activeClientId);
         }
+        return { persistedToMaster: true, duplicateDetected: false };
       }
+
+      setActiveAutoSavedBillId(null);
+      return { persistedToMaster: false, duplicateDetected: false };
     },
     [
       ocrLang,
@@ -1929,7 +1974,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           ? Math.min(100, Number(Number(d.confidence).toFixed(1)))
           : 0;
 
-      applyExtractedDataToState(
+      const autoSaveOutcome = applyExtractedDataToState(
         fileName,
         fileType,
         totalPages,
@@ -1971,13 +2016,18 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         }
       );
 
+      if (autoSaveOutcome.duplicateDetected) {
+        const dupMsg = `Duplicate Invoice Detected: Invoice "${resolvedInvNo}" for "${cleanShopName}" already exists in Master Sheet. Auto-save paused — select Merge, Overwrite, or Save as Duplicate.`;
+        setExtractionNotices((prev) => Array.from(new Set([...prev, dupMsg])));
+      }
+
       const batchResolution = resolveBatchPersistenceOutcome({
         shouldAutoSave,
-        persistedToMaster: allowAutoSaveForDoc,
+        persistedToMaster: autoSaveOutcome.persistedToMaster,
         completedPages: completedPageCount + needsReviewPageCount,
         failedPages: failedPageCount,
         totalPages,
-        completedWithWarnings: effectiveCompletedWithWarnings,
+        completedWithWarnings: effectiveCompletedWithWarnings || autoSaveOutcome.duplicateDetected,
         boundaryAnalysis,
       });
 
@@ -2072,7 +2122,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setScanStepIndex(3);
     setOcrProgressPercent(100);
 
-    applyExtractedDataToState(
+    const fallbackAutoSaveOutcome = applyExtractedDataToState(
       fileName,
       fileType,
       totalPages,
@@ -2094,9 +2144,14 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       }
     );
 
+    if (fallbackAutoSaveOutcome.duplicateDetected) {
+      const dupMsg = `Duplicate Invoice Detected: Invoice "${fallbackParsed.invoiceNumber || 'INV'}" for "${fallbackParsed.shopName || fileName}" already exists in Master Sheet. Auto-save paused — select Merge, Overwrite, or Save as Duplicate.`;
+      setExtractionNotices((prev) => Array.from(new Set([...prev, dupMsg])));
+    }
+
     const fallbackResolution = resolveBatchPersistenceOutcome({
       shouldAutoSave,
-      persistedToMaster: allowFallbackAutoSave,
+      persistedToMaster: fallbackAutoSaveOutcome.persistedToMaster,
       completedPages: completedPageCount + needsReviewPageCount,
       failedPages: failedPageCount,
       totalPages,
@@ -2224,7 +2279,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     persistenceGate?: Day6PersistenceGateResult;
   }> => {
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    const isPdf = ext === 'pdf';
+    const isPdf = ext === 'pdf' || file.type === 'application/pdf';
 
     setUploadedFileName(file.name);
     setUploadedFileSize(`${(file.size / 1024).toFixed(1)} KB`);
@@ -2438,6 +2493,17 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         reader.onerror = () => reject(new Error('Failed to read image file'));
         reader.readAsDataURL(file);
       });
+
+      if (!isValidRasterImageDataUrl(rawDataUrl)) {
+        const invalidImgMsg = `File "${file.name}" does not contain a valid JPEG, PNG, WebP, or BMP image payload.`;
+        setExtractionNotices([invalidImgMsg]);
+        setExtractedText(invalidImgMsg);
+        setActiveDocumentStatus('failed');
+        setScanStepIndex(3);
+        setOcrProgressPercent(100);
+        showToast(invalidImgMsg);
+        throw new Error(invalidImgMsg);
+      }
 
       let enhancedDataUrl = await enhanceImageForSharpOcr(rawDataUrl);
       setPreviewImages([enhancedDataUrl]);
@@ -2819,10 +2885,18 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setBatchStatusText(`Loading Test File: ${spec.fileName}`);
     try {
       const file = await generateSampleTestFile(spec);
-      await processSingleFile(file, autoAppendToMaster);
-      showToast(
-        `Scanned "${spec.fileName}" (${spec.badge}) & added to Master Sheet!`
-      );
+      const summary = await processSingleFile(file, autoAppendToMaster);
+      if (summary.persistedToMaster) {
+        showToast(`Scanned "${spec.fileName}" (${spec.badge}) & added to Master Sheet!`);
+      } else if (
+        summary.persistenceOutcome === 'save_blocked' ||
+        summary.persistenceOutcome === 'manual_review_required' ||
+        summary.persistenceOutcome === 'partially_completed'
+      ) {
+        showToast(`Scanned "${spec.fileName}" — Manual review required before saving.`);
+      } else {
+        showToast(`Scanned "${spec.fileName}" (${spec.badge}) — Ready in editor.`);
+      }
     } catch (err: any) {
       showToast(`Error scanning test file: ${err?.message || 'Unknown error'}`);
     } finally {
@@ -3288,6 +3362,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     }
 
     setPendingDuplicateSave(null);
+    setActiveAutoSavedBillId(newBill.id);
+    savedBillsRef.current = [newBill, ...savedBillsRef.current];
     setSavedBills((prev) => [newBill, ...prev]);
     if (currentUser) {
       saveBillToUserAccount(currentUser.uid, newBill, activeClientId);
@@ -3359,7 +3435,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       })(),
     };
 
+    savedBillsRef.current = savedBillsRef.current.map((b) => (b.id === existingBill.id ? mergedRecord : b));
     setSavedBills((prev) => prev.map((b) => (b.id === existingBill.id ? mergedRecord : b)));
+    setActiveAutoSavedBillId(existingBill.id);
     if (currentUser) {
       saveBillToUserAccount(currentUser.uid, mergedRecord, activeClientId);
     }
@@ -3385,7 +3463,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       id: existingBill.id,
       createdAt: existingBill.createdAt,
     };
+    savedBillsRef.current = savedBillsRef.current.map((b) => (b.id === existingBill.id ? updatedRecord : b));
     setSavedBills((prev) => prev.map((b) => (b.id === existingBill.id ? updatedRecord : b)));
+    setActiveAutoSavedBillId(existingBill.id);
     if (currentUser) {
       saveBillToUserAccount(currentUser.uid, updatedRecord, activeClientId);
     }
@@ -3406,7 +3486,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       return;
     }
     const { newBill } = pendingDuplicateSave;
+    savedBillsRef.current = [newBill, ...savedBillsRef.current];
     setSavedBills((prev) => [newBill, ...prev]);
+    setActiveAutoSavedBillId(newBill.id);
     if (currentUser) {
       saveBillToUserAccount(currentUser.uid, newBill, activeClientId);
     }
@@ -3804,6 +3886,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     () =>
       auditBillDraftOrRecord(
         {
+          id: activeAutoSavedBillId || undefined,
           shopName,
           sellerGstin,
           buyerGstin,
@@ -3828,6 +3911,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         savedBills
       ),
     [
+      activeAutoSavedBillId,
       shopName,
       sellerGstin,
       buyerGstin,

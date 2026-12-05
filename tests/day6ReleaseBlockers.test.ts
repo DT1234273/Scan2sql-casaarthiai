@@ -18,6 +18,13 @@ import {
   selectBatchItemForInspection,
   type MultiInvoiceBoundaryAnalysisResult,
 } from '../src/invoiceBoundaryDetection';
+import {
+  SAMPLE_TEST_FILES,
+  getReceiptConfig,
+  isValidRasterImageDataUrl,
+  isValidSampleBinaryPayload,
+} from '../src/sampleTestFiles';
+import { auditBillDraftOrRecord } from '../src/caValidation';
 
 function toBase64Url(input: string): string {
   return Buffer.from(input, 'utf8')
@@ -805,5 +812,146 @@ describe('Day 6 Release Blocker Regression Suite', () => {
     assert.equal(activeManualSaveGate.primaryBlockCategory, 'multiple_invoice_groups');
     assert.equal(activeApprovalGate.blocked, true);
   });
+
+  it('15. Sample test files never reference removed /assets/aistudio URLs and image validator rejects HTML SPA fallbacks before Tesseract OCR', () => {
+    for (const spec of SAMPLE_TEST_FILES) {
+      assert.equal(
+        Boolean(spec.assetUrl && spec.assetUrl.includes('/assets/aistudio/')),
+        false,
+        `Sample spec ${spec.id} must not point to removed /assets/aistudio/ path`
+      );
+    }
+
+    const demo1Config = getReceiptConfig('user-demo-bill-1-jpg');
+    assert.equal(demo1Config.itemLines.length, 4);
+    assert.ok(demo1Config.metaLines.some((l) => l.includes('GM-DEMO-1042')));
+
+    const demo2Config = getReceiptConfig('user-demo-bill-2-pdf');
+    assert.equal(demo2Config.itemLines.length, 3);
+    assert.ok(demo2Config.pdfTextLines.some((l) => l.includes('CE-TEST-2088')));
+
+    // Simulate SPA HTML fallback returned for a missing asset path
+    const htmlBytes = new Uint8Array(
+      Buffer.from('<!DOCTYPE html><html><head><title>CA Saarthi AI</title></head><body></body></html>', 'utf8')
+    );
+    assert.equal(isValidSampleBinaryPayload(htmlBytes, 'JPG'), false);
+    assert.equal(isValidSampleBinaryPayload(htmlBytes, 'PNG'), false);
+    assert.equal(isValidSampleBinaryPayload(htmlBytes, 'PDF'), false);
+
+    const fakeJpegWithHtmlDataUrl = `data:image/jpeg;base64,${Buffer.from(htmlBytes).toString('base64')}`;
+    assert.equal(isValidRasterImageDataUrl(fakeJpegWithHtmlDataUrl), false);
+    assert.equal(isValidRasterImageDataUrl(''), false);
+    assert.equal(isValidRasterImageDataUrl('data:application/pdf;base64,JVBERi0xLjQK'), false);
+
+    // Valid JPEG and PNG magic byte headers pass
+    const validJpegHeader = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    ]);
+    const validPngHeader = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x01, 0x00,
+    ]);
+    assert.equal(isValidSampleBinaryPayload(validJpegHeader, 'JPG'), true);
+    assert.equal(isValidSampleBinaryPayload(validPngHeader, 'PNG'), true);
+    assert.equal(
+      isValidRasterImageDataUrl(`data:image/jpeg;base64,${Buffer.from(validJpegHeader).toString('base64')}`),
+      true
+    );
+    assert.equal(
+      isValidRasterImageDataUrl(`data:image/png;base64,${Buffer.from(validPngHeader).toString('base64')}`),
+      true
+    );
+  });
+
+  it('16. Newly auto-saved draft excludes its own activeAutoSavedBillId from self-duplicate warnings while genuine second duplicate uploads flag duplicate and pause auto-save', () => {
+    const existingSavedBill = {
+      id: 'BILL-AUTO-1084',
+      fileName: 'CA_GST_Tax_Invoice_Mehta_Electronics.pdf',
+      shopName: 'Mehta Electronics & Appliances',
+      sellerGstin: '27AABCM1234F1Z5',
+      buyerName: 'Pioneer Consulting LLP',
+      buyerGstin: '27AAACP9999K1Z2',
+      invoiceNumber: 'ME/2026-27/1084',
+      billDate: '2026-04-01',
+      placeOfSupply: '27-Maharashtra',
+      voucherType: 'Tax Invoice',
+      paymentMode: 'Bank Transfer',
+      subtotal: 42500,
+      cgstAmount: 3825,
+      sgstAmount: 3825,
+      igstAmount: 0,
+      taxAmount: 7650,
+      discountAmount: 0,
+      grandTotal: 50150,
+      confidence: 96,
+      rawText: 'TAX INVOICE ME/2026-27/1084',
+      createdAt: '2026-04-01 10:00',
+      extraHeaderFields: {},
+      items: [],
+    };
+
+    // 1. When a brand-new bill is auto-saved into savedBills, passing id: activeAutoSavedBillId
+    // ensures currentBillAudit does not falsely flag the active draft as a duplicate of itself.
+    const selfDraftAudit = auditBillDraftOrRecord(
+      {
+        id: 'BILL-AUTO-1084',
+        shopName: 'Mehta Electronics & Appliances',
+        sellerGstin: '27AABCM1234F1Z5',
+        buyerGstin: '27AAACP9999K1Z2',
+        invoiceNumber: 'ME/2026-27/1084',
+        billDate: '2026-04-01',
+        voucherType: 'Tax Invoice',
+        subtotal: 42500,
+        cgstAmount: 3825,
+        sgstAmount: 3825,
+        igstAmount: 0,
+        taxAmount: 7650,
+        discountAmount: 0,
+        grandTotal: 50150,
+        confidence: 96,
+      },
+      [existingSavedBill]
+    );
+    assert.equal(selfDraftAudit.isDuplicateInvoice, false);
+    assert.equal(selfDraftAudit.duplicateBillId, null);
+    assert.equal(selfDraftAudit.status, 'VERIFIED');
+
+    // 2. When the same invoice is uploaded a second time, auto-save intercepts the duplicate,
+    // sets activeAutoSavedBillId = null (persistedToMaster = false), and currentBillAudit flags the duplicate.
+    const secondUploadAudit = auditBillDraftOrRecord(
+      {
+        id: undefined,
+        shopName: 'Mehta Electronics & Appliances',
+        sellerGstin: '27AABCM1234F1Z5',
+        buyerGstin: '27AAACP9999K1Z2',
+        invoiceNumber: 'ME/2026-27/1084',
+        billDate: '2026-04-01',
+        voucherType: 'Tax Invoice',
+        subtotal: 42500,
+        cgstAmount: 3825,
+        sgstAmount: 3825,
+        igstAmount: 0,
+        taxAmount: 7650,
+        discountAmount: 0,
+        grandTotal: 50150,
+        confidence: 96,
+      },
+      [existingSavedBill]
+    );
+    assert.equal(secondUploadAudit.isDuplicateInvoice, true);
+    assert.equal(secondUploadAudit.duplicateBillId, 'BILL-AUTO-1084');
+    assert.equal(secondUploadAudit.status, 'EXCEPTION');
+    assert.ok(secondUploadAudit.flags.some((f) => f.label === 'Duplicate Invoice Detected'));
+
+    const dupOutcome = resolveBatchPersistenceOutcome({
+      shouldAutoSave: true,
+      persistedToMaster: false,
+      completedPages: 1,
+      failedPages: 0,
+      totalPages: 1,
+      completedWithWarnings: true,
+    });
+    assert.equal(dupOutcome.savedToMaster, false);
+  });
 });
+
 
