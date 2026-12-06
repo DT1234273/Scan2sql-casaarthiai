@@ -8,6 +8,8 @@ import {
 import {
   decodeFieldEvidenceFromWire,
   encodeFieldEvidenceForWire,
+  normalizeGlobalConfidenceScore,
+  type FieldEvidenceMap,
 } from './fieldEvidence';
 import { serializeItemsForFirestoreJson } from './lineItemReconciliation';
 
@@ -486,9 +488,7 @@ function clampCurrencyForCodec(val: unknown): number {
 }
 
 function clampConfidenceForCodec(val: unknown): number {
-  const num = Number(val);
-  if (!Number.isFinite(num)) return 100;
-  return Math.max(0, Math.min(100, Number(num.toFixed(2))));
+  return normalizeGlobalConfidenceScore(val);
 }
 
 export function sanitizeFirestoreDocId(rawId: string | undefined, prefix: string): string {
@@ -849,7 +849,7 @@ export function parseFirestoreBillDocument(
     taxAmount: parseSafeFiniteNumber(embeddedSigned.taxAmount) ?? parseSafeFiniteNumber(d.taxAmount) ?? 0,
     discountAmount: parseSafeFiniteNumber(embeddedSigned.discountAmount) ?? parseSafeFiniteNumber(d.discountAmount) ?? 0,
     grandTotal: parseSafeFiniteNumber(embeddedSigned.grandTotal) ?? parseSafeFiniteNumber(d.grandTotal) ?? 0,
-    confidence: parseSafeFiniteNumber(d.confidence) ?? 100,
+    confidence: normalizeGlobalConfidenceScore(d.confidence),
     rawText: String(d.rawText || ''),
     createdAt: String(d.createdAt || ''),
     extraHeaderFields,
@@ -860,6 +860,84 @@ export function parseFirestoreBillDocument(
     ...(auditTrail !== undefined ? { auditTrail } : {}),
     ...extendedFields,
     ...(hydratedFieldEvidence ? { fieldEvidence: hydratedFieldEvidence } : {}),
+  };
+}
+
+/**
+ * Pure helper hydrating all Scanner Editor state when reopening a saved invoice
+ * (`handleJumpToFixBill`). Restores the target invoice's global confidence score
+ * (never retaining a previous invoice's score and never turning 0/missing/invalid into 100),
+ * field-level provenance (`fieldEvidence`), manual edit history, and extended fields.
+ */
+export function buildReopenedBillEditorState(target: NoSQLBillRecord): {
+  activeDraftIdentity: string;
+  activeAutoSavedBillId: string;
+  uploadedFileName: string;
+  confidenceScore: number;
+  shopName: string;
+  sellerGstin: string;
+  buyerName: string;
+  buyerGstin: string;
+  invoiceNumber: string;
+  billDate: string;
+  placeOfSupply: string;
+  voucherType: string;
+  paymentMode: string;
+  extraHeaderFields: Record<string, string>;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  taxAmount: number;
+  discountAmount: number;
+  billItems: NoSQLBillItem[];
+  extractedSubtotal: number | null;
+  extractedGrandTotal: number | null;
+  detectedTaxMode: NonNullable<NoSQLBillItem['taxMode']>;
+  detectedDiscountBasis: NonNullable<NoSQLBillItem['discountBasis']>;
+  extractedText: string;
+  extendedEditorState: ExtendedInvoiceEditorState;
+  fieldEvidence: FieldEvidenceMap;
+} {
+  const clonedEvidence: FieldEvidenceMap = {};
+  if (target.fieldEvidence && typeof target.fieldEvidence === 'object') {
+    for (const [k, rec] of Object.entries(target.fieldEvidence)) {
+      if (rec && typeof rec === 'object') {
+        clonedEvidence[k] = {
+          ...rec,
+          ...(rec.boundingBox ? { boundingBox: { ...rec.boundingBox } } : {}),
+        };
+      }
+    }
+  }
+
+  return {
+    activeDraftIdentity: target.id,
+    activeAutoSavedBillId: target.id,
+    uploadedFileName: target.fileName,
+    confidenceScore: normalizeGlobalConfidenceScore(target.confidence),
+    shopName: target.shopName,
+    sellerGstin: target.sellerGstin,
+    buyerName: target.buyerName,
+    buyerGstin: target.buyerGstin,
+    invoiceNumber: target.invoiceNumber,
+    billDate: target.billDate,
+    placeOfSupply: target.placeOfSupply,
+    voucherType: target.voucherType,
+    paymentMode: target.paymentMode,
+    extraHeaderFields: { ...(target.extraHeaderFields || {}) },
+    cgstAmount: target.cgstAmount,
+    sgstAmount: target.sgstAmount,
+    igstAmount: target.igstAmount,
+    taxAmount: target.taxAmount,
+    discountAmount: target.discountAmount,
+    billItems: Array.isArray(target.items) ? target.items.map((it) => ({ ...it })) : [],
+    extractedSubtotal: Number.isFinite(target.subtotal) ? target.subtotal : null,
+    extractedGrandTotal: Number.isFinite(target.grandTotal) ? target.grandTotal : null,
+    detectedTaxMode: target.items?.[0]?.taxMode || 'exclusive',
+    detectedDiscountBasis: target.items?.[0]?.discountBasis || 'before_tax',
+    extractedText: target.rawText || '',
+    extendedEditorState: billRecordToExtendedEditorState(target),
+    fieldEvidence: clonedEvidence,
   };
 }
 

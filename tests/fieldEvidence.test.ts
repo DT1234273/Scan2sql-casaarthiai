@@ -4,14 +4,21 @@ import type { NoSQLBillItem, NoSQLBillRecord } from '../src/App';
 import { DEFAULT_CLIENT_ID, DEFAULT_TALLY_SETTINGS } from '../src/caWorkspaceTypes';
 import {
   buildFirestoreBillRecordPayload,
+  buildReopenedBillEditorState,
   filterBillsByClientWorkspace,
   parseFirestoreBillDocument,
 } from '../src/extendedInvoiceFields';
-import { auditBillDraftOrRecord } from '../src/caValidation';
+import {
+  auditBillDraftOrRecord,
+  evaluateBillSaveReviewRouting,
+} from '../src/caValidation';
 import {
   FIELD_LOW_CONFIDENCE_THRESHOLD,
   type FieldEvidenceMap,
+  type FieldEvidenceRecord,
+  buildExcelImportFieldEvidence,
   buildGeminiFieldEvidenceMap,
+  buildImportedExcelBillRecord,
   buildTesseractPageEvidence,
   extractStructuredPdfPageEvidence,
   formatConfidenceLabel,
@@ -20,10 +27,14 @@ import {
   getLowConfidenceEvidenceFields,
   mergeBillFieldEvidenceForDuplicate,
   mergeFieldEvidenceForEditor,
+  normalizeGeminiExtractionConfidence,
+  normalizeGlobalConfidenceScore,
   parseFallbackBillWithEvidence,
+  parseSuppliedConfidenceScore,
   recordManualFieldEdit,
   stripFieldEvidenceForAccountingExport,
 } from '../src/fieldEvidence';
+import { mergeOrderedPageAiData, type ProcessedPageOutput } from '../src/multipagePdfProcessor';
 import { generateTallyPrimeXml, validateBillsForTallyExport } from '../src/tallyAndExports';
 
 // Purely synthetic placeholder fixtures (no real taxpayer, vendor, or invoice records)
@@ -704,3 +715,442 @@ test('10. GST validation flags genuine low-confidence fields, never lets high co
   assert.equal(sanitizedForJsonExport.invoiceNumber, 'SYN-EV-2026-01');
   assert.equal(Object.prototype.hasOwnProperty.call(sanitizedForJsonExport, 'fieldEvidence'), false);
 });
+
+// 11. Zero-Confidence Manual Save & Review-Routing Regression Matrix (9 cases + Maker-Checker + boundary gate)
+test('11. Manual save and review routing handle confidence 0, undefined, null, invalid, 74, 79, 84, 85, and 100 without turning 0 or missing into 100', () => {
+  const makeCleanAuditForConfidence = (rawConf: unknown) =>
+    auditBillDraftOrRecord(
+      {
+        shopName: 'Synthetic Supply Corp',
+        sellerGstin: '27AAAAA0000A1Z5',
+        buyerGstin: '27BBBBB1111B1Z2',
+        invoiceNumber: 'SYN-CONF-2026-01',
+        billDate: '2026-04-18',
+        subtotal: 1000,
+        cgstAmount: 90,
+        sgstAmount: 90,
+        igstAmount: 0,
+        taxAmount: 180,
+        discountAmount: 0,
+        grandTotal: 1180,
+        confidence: rawConf as number,
+        taxMode: 'exclusive',
+        discountBasis: 'before_tax',
+        items: SAMPLE_ITEMS,
+      },
+      []
+    );
+
+  // Case 1: confidence 0 -> never becomes 100, requires review, routes to Pending Review
+  const audit0 = makeCleanAuditForConfidence(0);
+  const route0 = evaluateBillSaveReviewRouting({
+    rawConfidence: 0,
+    auditStatus: audit0.status,
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(route0.normalizedConfidence, 0);
+  assert.notEqual(route0.normalizedConfidence, 100);
+  assert.equal(route0.confidenceAvailable, false);
+  assert.equal(route0.confidencePassedReviewGate, false);
+  assert.equal(route0.autoNeedsReview, true);
+  assert.equal(route0.initialApproval, 'Pending Review');
+
+  // Case 2: confidence undefined -> never becomes 100, requires review, routes to Pending Review
+  const auditUndefined = makeCleanAuditForConfidence(undefined);
+  const routeUndefined = evaluateBillSaveReviewRouting({
+    rawConfidence: undefined,
+    auditStatus: auditUndefined.status,
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(routeUndefined.normalizedConfidence, 0);
+  assert.notEqual(routeUndefined.normalizedConfidence, 100);
+  assert.equal(routeUndefined.confidenceAvailable, false);
+  assert.equal(routeUndefined.confidencePassedReviewGate, false);
+  assert.equal(routeUndefined.autoNeedsReview, true);
+  assert.equal(routeUndefined.initialApproval, 'Pending Review');
+
+  // Case 3: confidence null -> never becomes 100, requires review, routes to Pending Review
+  const auditNull = makeCleanAuditForConfidence(null);
+  const routeNull = evaluateBillSaveReviewRouting({
+    rawConfidence: null,
+    auditStatus: auditNull.status,
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(routeNull.normalizedConfidence, 0);
+  assert.notEqual(routeNull.normalizedConfidence, 100);
+  assert.equal(routeNull.confidenceAvailable, false);
+  assert.equal(routeNull.confidencePassedReviewGate, false);
+  assert.equal(routeNull.autoNeedsReview, true);
+  assert.equal(routeNull.initialApproval, 'Pending Review');
+
+  // Case 4: invalid numeric confidence (NaN, non-numeric string, negative, > 100, Infinity)
+  for (const invalidVal of [Number.NaN, 'not-a-number', -10, 150, Number.POSITIVE_INFINITY]) {
+    const auditInvalid = makeCleanAuditForConfidence(invalidVal);
+    const routeInvalid = evaluateBillSaveReviewRouting({
+      rawConfidence: invalidVal,
+      auditStatus: auditInvalid.status,
+      firmRole: 'Owner/CA',
+    });
+    assert.strictEqual(routeInvalid.normalizedConfidence, 0);
+    assert.equal(routeInvalid.confidenceAvailable, false);
+    assert.equal(routeInvalid.confidencePassedReviewGate, false);
+    assert.equal(routeInvalid.autoNeedsReview, true);
+    assert.equal(routeInvalid.initialApproval, 'Pending Review');
+  }
+
+  // Case 5: confidence 74 (< 75 and < 80 and < 85) -> low global confidence warning + Pending Review
+  const audit74 = makeCleanAuditForConfidence(74);
+  assert.equal(audit74.isLowConfidence, true);
+  assert.equal(audit74.status, 'NEEDS_REVIEW');
+  const route74 = evaluateBillSaveReviewRouting({
+    rawConfidence: 74,
+    auditStatus: audit74.status,
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(route74.normalizedConfidence, 74);
+  assert.equal(route74.confidenceAvailable, true);
+  assert.equal(route74.confidencePassedReviewGate, false);
+  assert.equal(route74.autoNeedsReview, true);
+  assert.equal(route74.initialApproval, 'Pending Review');
+
+  // Case 6: confidence 79 (< 80 and < 85) -> low global confidence warning + Pending Review
+  const audit79 = makeCleanAuditForConfidence(79);
+  assert.equal(audit79.isLowConfidence, true);
+  assert.equal(audit79.status, 'NEEDS_REVIEW');
+  const route79 = evaluateBillSaveReviewRouting({
+    rawConfidence: 79,
+    auditStatus: audit79.status,
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(route79.normalizedConfidence, 79);
+  assert.equal(route79.confidenceAvailable, true);
+  assert.equal(route79.confidencePassedReviewGate, false);
+  assert.equal(route79.autoNeedsReview, true);
+  assert.equal(route79.initialApproval, 'Pending Review');
+
+  // Case 7: confidence 84 (>= 80 so no <80 audit flag, but < 85 review gate) -> autoNeedsReview: true, Pending Review
+  const audit84 = makeCleanAuditForConfidence(84);
+  assert.equal(audit84.isLowConfidence, false);
+  assert.equal(audit84.status, 'VERIFIED');
+  const route84 = evaluateBillSaveReviewRouting({
+    rawConfidence: 84,
+    auditStatus: audit84.status,
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(route84.normalizedConfidence, 84);
+  assert.equal(route84.confidenceAvailable, true);
+  assert.equal(route84.confidencePassedReviewGate, false);
+  assert.equal(route84.autoNeedsReview, true);
+  assert.equal(route84.initialApproval, 'Pending Review');
+
+  // Case 8: confidence 85 (>= 85 threshold) -> passes confidence gate when audit is VERIFIED
+  const audit85 = makeCleanAuditForConfidence(85);
+  assert.equal(audit85.isLowConfidence, false);
+  assert.equal(audit85.status, 'VERIFIED');
+  const route85Owner = evaluateBillSaveReviewRouting({
+    rawConfidence: 85,
+    auditStatus: audit85.status,
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(route85Owner.normalizedConfidence, 85);
+  assert.equal(route85Owner.confidenceAvailable, true);
+  assert.equal(route85Owner.confidencePassedReviewGate, true);
+  assert.equal(route85Owner.autoNeedsReview, false);
+  assert.equal(route85Owner.initialApproval, 'Approved');
+
+  // Preserve Maker-Checker: Staff role always routes to Pending Review even at confidence 85
+  const route85Staff = evaluateBillSaveReviewRouting({
+    rawConfidence: 85,
+    auditStatus: audit85.status,
+    firmRole: 'Staff',
+  });
+  assert.equal(route85Staff.autoNeedsReview, false);
+  assert.equal(route85Staff.initialApproval, 'Pending Review');
+
+  // Preserve boundary-analysis & auditCheck fail-closed conditions at confidence 85
+  const route85BoundaryReview = evaluateBillSaveReviewRouting({
+    rawConfidence: 85,
+    auditStatus: 'VERIFIED',
+    firmRole: 'Owner/CA',
+    boundaryRequiresManualReview: true,
+  });
+  assert.equal(route85BoundaryReview.autoNeedsReview, true);
+  assert.equal(route85BoundaryReview.initialApproval, 'Pending Review');
+
+  // Case 9: confidence 100 -> passes confidence gate when audit is VERIFIED; respects Staff & audit exceptions
+  const audit100 = makeCleanAuditForConfidence(100);
+  assert.equal(audit100.isLowConfidence, false);
+  assert.equal(audit100.status, 'VERIFIED');
+  const route100Owner = evaluateBillSaveReviewRouting({
+    rawConfidence: 100,
+    auditStatus: audit100.status,
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(route100Owner.normalizedConfidence, 100);
+  assert.equal(route100Owner.confidenceAvailable, true);
+  assert.equal(route100Owner.confidencePassedReviewGate, true);
+  assert.equal(route100Owner.autoNeedsReview, false);
+  assert.equal(route100Owner.initialApproval, 'Approved');
+
+  const route100AuditWarning = evaluateBillSaveReviewRouting({
+    rawConfidence: 100,
+    auditStatus: 'NEEDS_REVIEW',
+    firmRole: 'Owner/CA',
+  });
+  assert.equal(route100AuditWarning.autoNeedsReview, true);
+  assert.equal(route100AuditWarning.initialApproval, 'Pending Review');
+});
+
+// 12. Remove Fabricated Gemini Confidence Default (single-page and multi-page)
+test('12. Gemini extraction confidence normalization never defaults missing, null, zero, non-numeric, or out-of-range scores to 92 or 100 across single-page and multi-page processing', () => {
+  // Single-page Gemini payload normalization checks
+  const missingPayload = normalizeGeminiExtractionConfidence({ shopName: 'Vendor A' });
+  assert.ok(missingPayload);
+  assert.strictEqual(missingPayload.confidence, 0);
+  assert.notEqual(missingPayload.confidence, 92);
+  assert.equal(missingPayload.confidenceSource, 'unavailable');
+
+  const nullPayload = normalizeGeminiExtractionConfidence({ shopName: 'Vendor A', confidence: null });
+  assert.ok(nullPayload);
+  assert.strictEqual(nullPayload.confidence, 0);
+  assert.equal(nullPayload.confidenceSource, 'unavailable');
+
+  const zeroPayload = normalizeGeminiExtractionConfidence({ shopName: 'Vendor A', confidence: 0 });
+  assert.ok(zeroPayload);
+  assert.strictEqual(zeroPayload.confidence, 0);
+  assert.equal(zeroPayload.confidenceSource, 'unavailable');
+  assert.strictEqual(parseSuppliedConfidenceScore(0), 0);
+
+  const nonNumericPayload = normalizeGeminiExtractionConfidence({
+    shopName: 'Vendor A',
+    confidence: 'high',
+  });
+  assert.ok(nonNumericPayload);
+  assert.strictEqual(nonNumericPayload.confidence, 0);
+  assert.equal(nonNumericPayload.confidenceSource, 'unavailable');
+
+  const validPayload = normalizeGeminiExtractionConfidence({
+    shopName: 'Vendor A',
+    confidence: 88.4,
+  });
+  assert.ok(validPayload);
+  assert.strictEqual(validPayload.confidence, 88.4);
+  assert.equal(validPayload.confidenceSource, 'model_reported');
+
+  for (const outOfRange of [-1, -25, 100.5, 150, 999]) {
+    const oorPayload = normalizeGeminiExtractionConfidence({
+      shopName: 'Vendor A',
+      confidence: outOfRange,
+    });
+    assert.ok(oorPayload);
+    assert.strictEqual(oorPayload.confidence, 0);
+    assert.notEqual(oorPayload.confidence, 100);
+    assert.notEqual(oorPayload.confidence, 92);
+    assert.equal(oorPayload.confidenceSource, 'unavailable');
+    assert.strictEqual(normalizeGlobalConfidenceScore(outOfRange), 0);
+  }
+
+  // Multi-page processing checks via mergeOrderedPageAiData
+  const makeAiPage = (pageNumber: number, aiData: Record<string, unknown>): ProcessedPageOutput => ({
+    pageNumber,
+    state: {
+      pageNumber,
+      status: 'Completed',
+      source: 'gemini_vision',
+      attemptCount: 1,
+      retryCount: 0,
+      latencyMs: 12,
+      requestPayloadBytes: 256,
+      extractedCharCount: 24,
+    },
+    text: `Page ${pageNumber} text`,
+    aiData,
+  });
+
+  // Multi-page: all pages missing / null / non-numeric / out-of-range -> merged confidence is 0 (never 92 or 100)
+  const mergedUnavailable = mergeOrderedPageAiData(
+    [
+      makeAiPage(1, { shopName: 'Multi Vendor' }),
+      makeAiPage(2, { confidence: null }),
+      makeAiPage(3, { confidence: 'N/A' }),
+      makeAiPage(4, { confidence: 145 }),
+    ],
+    'Page 1..4'
+  );
+  assert.ok(mergedUnavailable);
+  assert.strictEqual(mergedUnavailable.confidence, 0);
+
+  // Multi-page: Page 1 has valid 90, Page 2 has explicit 0 -> zero is preserved in average (45.0, not 90)
+  const mergedWithZeroPage = mergeOrderedPageAiData(
+    [
+      makeAiPage(1, { shopName: 'Multi Vendor', confidence: 90 }),
+      makeAiPage(2, { confidence: 0 }),
+    ],
+    'Page 1..2'
+  );
+  assert.ok(mergedWithZeroPage);
+  assert.strictEqual(mergedWithZeroPage.confidence, 45);
+
+  // Multi-page: Page 1 has 92, Page 2 has 84 -> average is 88.0
+  const mergedValidPages = mergeOrderedPageAiData(
+    [
+      makeAiPage(1, { shopName: 'Multi Vendor', confidence: 92 }),
+      makeAiPage(2, { confidence: 84 }),
+    ],
+    'Page 1..2'
+  );
+  assert.ok(mergedValidPages);
+  assert.strictEqual(mergedValidPages.confidence, 88);
+});
+
+// 13. Excel Import Confidence Semantics
+test('13. Excel-imported records receive unavailable OCR confidence (0 + confidenceSource unavailable) without changing imported values, arithmetic, or exports', () => {
+  const importedBill = buildImportedExcelBillRecord({
+    id: 'XLSX-TEST-001',
+    clientId: DEFAULT_CLIENT_ID,
+    fileName: 'Purchase_Register_April.xlsx',
+    shopName: 'Synthetic Spreadsheet Supplier',
+    sellerGstin: '27AAAAA0000A1Z5',
+    invoiceNumber: 'IMP-2026-001',
+    billDate: '2026-04-19',
+    totalVal: 4500,
+    items: SAMPLE_ITEMS,
+    rawRow: {
+      'Bill Date': '2026-04-19',
+      'Invoice No': 'IMP-2026-001',
+      'Shop Name': 'Synthetic Spreadsheet Supplier',
+      GSTIN: '27AAAAA0000A1Z5',
+      'Total Cost': 4500,
+    },
+    createdAt: '2026-04-19 11:00',
+  });
+
+  // Never fabricated as 100 or 92
+  assert.strictEqual(importedBill.confidence, 0);
+  assert.notEqual(importedBill.confidence, 100);
+  assert.equal(importedBill.voucherType, 'Imported Bill');
+  assert.equal(importedBill.paymentMode, 'Excel');
+  assert.equal(importedBill.subtotal, 4500);
+  assert.equal(importedBill.grandTotal, 4500);
+  assert.equal(importedBill.items.length, 1);
+
+  const importedEvidence: FieldEvidenceMap | undefined = importedBill.fieldEvidence;
+  assert.ok(importedEvidence);
+  for (const key of [
+    'shopName',
+    'sellerGstin',
+    'invoiceNumber',
+    'billDate',
+    'voucherType',
+    'paymentMode',
+    'subtotal',
+    'grandTotal',
+    'items[0]',
+  ]) {
+    const rec: FieldEvidenceRecord | undefined = importedEvidence[key];
+    assert.ok(rec, `Expected fieldEvidence for "${key}" on Excel import`);
+    assert.equal(rec.confidenceSource, 'unavailable');
+    assert.strictEqual(rec.confidenceValue, undefined);
+    assert.strictEqual(rec.isCalibrated, false);
+    assert.equal(rec.evidenceVerification, 'unavailable');
+    assert.equal(formatConfidenceLabel(rec), 'Confidence unavailable');
+  }
+
+  // Review routing treats unavailable Excel OCR confidence as requiring review (never silently passing >=85 gate)
+  const routing = evaluateBillSaveReviewRouting({
+    rawConfidence: importedBill.confidence,
+    auditStatus: 'VERIFIED',
+    firmRole: 'Owner/CA',
+  });
+  assert.strictEqual(routing.normalizedConfidence, 0);
+  assert.equal(routing.confidenceAvailable, false);
+  assert.equal(routing.autoNeedsReview, true);
+  assert.equal(routing.initialApproval, 'Pending Review');
+});
+
+// 14. Restore Global Confidence When Reopening a Saved Invoice
+test('14. Reopening saved invoices restores each invoice global confidence (including 0 and unavailable) without retaining previous invoice confidence and preserves manual-edit provenance', () => {
+  const editedEvidence = recordManualFieldEdit({
+    currentEvidence: {
+      invoiceNumber: {
+        sourceLayer: 'gemini_vision',
+        pageNumber: 1,
+        evidenceSnippet: 'Invoice No: SYN-RAW-01',
+        confidenceValue: 91,
+        confidenceSource: 'model_reported',
+        isCalibrated: false,
+        evidenceVerification: 'model_supplied_unverified',
+        userEdited: false,
+      },
+    },
+    fieldKey: 'invoiceNumber',
+    previousValue: 'SYN-RAW-01',
+    nextValue: 'SYN-CORRECTED-01',
+    editedAt: '2026-04-19T12:00:00',
+  });
+
+  const billHigh = makeSyntheticBill({
+    id: 'BILL-REOPEN-HIGH',
+    invoiceNumber: 'SYN-CORRECTED-01',
+    confidence: 95.5,
+    fieldEvidence: editedEvidence,
+  });
+
+  const billLow = makeSyntheticBill({
+    id: 'BILL-REOPEN-LOW',
+    invoiceNumber: 'SYN-LOW-02',
+    confidence: 68.4,
+  });
+
+  const billZero = makeSyntheticBill({
+    id: 'BILL-REOPEN-ZERO',
+    invoiceNumber: 'SYN-ZERO-03',
+    confidence: 0,
+  });
+
+  const billInvalid = makeSyntheticBill({
+    id: 'BILL-REOPEN-INVALID',
+    invoiceNumber: 'SYN-INVALID-04',
+    confidence: undefined as unknown as number,
+  });
+
+  // 1. Open high-confidence invoice with manual edit history
+  const stateHigh = buildReopenedBillEditorState(billHigh);
+  assert.strictEqual(stateHigh.confidenceScore, 95.5);
+  assert.equal(stateHigh.activeAutoSavedBillId, 'BILL-REOPEN-HIGH');
+  assert.equal(stateHigh.fieldEvidence.invoiceNumber.userEdited, true);
+  assert.equal(stateHigh.fieldEvidence.invoiceNumber.originalExtractedValue, 'SYN-RAW-01');
+  assert.equal(stateHigh.fieldEvidence.invoiceNumber.originalSourceLayer, 'gemini_vision');
+  assert.equal(stateHigh.fieldEvidence.invoiceNumber.confidenceValue, 91);
+
+  // 2. Switch to low-confidence invoice -> must update to 68.4, never retaining 95.5
+  const stateLow = buildReopenedBillEditorState(billLow);
+  assert.strictEqual(stateLow.confidenceScore, 68.4);
+  assert.equal(stateLow.activeAutoSavedBillId, 'BILL-REOPEN-LOW');
+
+  // 3. Switch to zero-confidence invoice -> must update to 0, never retaining 68.4 or turning into 100
+  const stateZero = buildReopenedBillEditorState(billZero);
+  assert.strictEqual(stateZero.confidenceScore, 0);
+  assert.notEqual(stateZero.confidenceScore, 100);
+  assert.equal(stateZero.activeAutoSavedBillId, 'BILL-REOPEN-ZERO');
+
+  // 4. Switch to invoice with missing/unavailable confidence -> must become 0, never retaining previous score or 100
+  const stateInvalid = buildReopenedBillEditorState(billInvalid);
+  assert.strictEqual(stateInvalid.confidenceScore, 0);
+  assert.notEqual(stateInvalid.confidenceScore, 100);
+
+  // 5. Verify Firestore codec round-trip preserves confidence: 0 (never turning 0 or missing into 100)
+  const firestoreZero = buildFirestoreBillRecordPayload(
+    'uid_test_01',
+    DEFAULT_CLIENT_ID,
+    billZero,
+    'MOCK_TS'
+  );
+  assert.strictEqual(firestoreZero.payload.confidence, 0);
+  const hydratedZero = parseFirestoreBillDocument(
+    firestoreZero.billId,
+    firestoreZero.payload as unknown as Record<string, unknown>
+  );
+  assert.strictEqual(hydratedZero.confidence, 0);
+});
+

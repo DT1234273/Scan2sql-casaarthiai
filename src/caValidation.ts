@@ -1,6 +1,8 @@
 import type { NoSQLBillRecord, NoSQLBillItem, ColumnDefinition } from './App';
+import type { FirmRole } from './caWorkspaceTypes';
 import {
   getLowConfidenceEvidenceFields,
+  parseSuppliedConfidenceScore,
   stripFieldEvidenceForAccountingExport,
   type FieldEvidenceMap,
 } from './fieldEvidence';
@@ -13,6 +15,48 @@ import {
   type LineItemDiscountBasis,
   type LineItemTaxMode,
 } from './lineItemReconciliation';
+
+export const AUTO_REVIEW_CONFIDENCE_THRESHOLD = 85;
+export const GLOBAL_LOW_CONFIDENCE_WARNING_THRESHOLD = 80;
+
+export function evaluateBillSaveReviewRouting(params: {
+  rawConfidence: unknown;
+  auditStatus: 'VERIFIED' | 'NEEDS_REVIEW' | 'EXCEPTION';
+  firmRole: FirmRole | string;
+  forceNeedsReview?: boolean;
+  boundaryRequiresManualReview?: boolean;
+}): {
+  normalizedConfidence: number;
+  confidenceAvailable: boolean;
+  confidencePassedReviewGate: boolean;
+  autoNeedsReview: boolean;
+  initialApproval: 'Pending Review' | 'Approved';
+} {
+  const supplied = parseSuppliedConfidenceScore(params.rawConfidence);
+  const normalizedConfidence = supplied !== null ? supplied : 0;
+  const confidenceAvailable = supplied !== null && supplied > 0;
+  const confidencePassedReviewGate =
+    confidenceAvailable && normalizedConfidence >= AUTO_REVIEW_CONFIDENCE_THRESHOLD;
+  const autoNeedsReview =
+    Boolean(params.forceNeedsReview) ||
+    Boolean(params.boundaryRequiresManualReview) ||
+    params.auditStatus !== 'VERIFIED' ||
+    !confidencePassedReviewGate;
+  const initialApproval: 'Pending Review' | 'Approved' =
+    params.firmRole === 'Staff' || params.firmRole === 'staff'
+      ? 'Pending Review'
+      : autoNeedsReview
+      ? 'Pending Review'
+      : 'Approved';
+
+  return {
+    normalizedConfidence,
+    confidenceAvailable,
+    confidencePassedReviewGate,
+    autoNeedsReview,
+    initialApproval,
+  };
+}
 
 export const INDIAN_GST_STATE_CODES: Record<string, string> = {
   '01': 'Jammu & Kashmir',
@@ -285,7 +329,11 @@ export function auditBillDraftOrRecord(
     (grand === 0 && sub === 0) ||
     (mathVariance <= headerTolerance && !(lineItemReconciliation && lineItemReconciliation.mismatchCount > 0));
 
-  const isLowConfidence = Number(draft.confidence) > 0 && Number(draft.confidence) < 80;
+  const parsedDraftConfidence = parseSuppliedConfidenceScore(draft.confidence);
+  const isLowConfidence =
+    parsedDraftConfidence !== null &&
+    parsedDraftConfidence > 0 &&
+    parsedDraftConfidence < GLOBAL_LOW_CONFIDENCE_WARNING_THRESHOLD;
 
   const missingMandatoryFields: string[] = [];
   if (!draft.shopName?.trim()) missingMandatoryFields.push('Supplier / Shop Name');
@@ -337,10 +385,10 @@ export function auditBillDraftOrRecord(
     });
   }
 
-  if (isLowConfidence) {
+  if (isLowConfidence && parsedDraftConfidence !== null) {
     flags.push({
       severity: 'warning',
-      label: `Low Global Score (${Number(draft.confidence).toFixed(0)}/100 — uncalibrated)`,
+      label: `Low Global Score (${parsedDraftConfidence.toFixed(0)}/100 — uncalibrated)`,
       detail: 'Global engine/model score is below 80. Please verify invoice number and tax amounts manually.',
     });
   }

@@ -236,9 +236,15 @@ function clampCurrency(val: unknown): number {
 }
 
 function clampConfidence(val: unknown): number {
-  const num = Number(val);
-  if (!Number.isFinite(num) || num < 0) return 0;
-  return Math.min(100, Number(num.toFixed(2)));
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean') return 0;
+  const num =
+    typeof val === 'number'
+      ? val
+      : typeof val === 'string' && val.trim() !== ''
+      ? Number(val.trim())
+      : NaN;
+  if (!Number.isFinite(num) || num < 0 || num > 100) return 0;
+  return Number(num.toFixed(2));
 }
 
 function normalizeFirmRoleForFirestore(role?: string): 'owner' | 'reviewer' | 'staff' {
@@ -953,7 +959,7 @@ export function subscribeToUserAccountHistory(
           pageCount: Number(d.pageCount) || 1,
           ocrLanguage: String(d.ocrLanguage || 'eng+hin'),
           extractedText: String(d.extractedText || ''),
-          confidence: Number(d.confidence) || 100,
+          confidence: clampConfidence(d.confidence),
           createdAt: String(d.createdAt || ''),
         });
       });

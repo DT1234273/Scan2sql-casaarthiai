@@ -93,6 +93,7 @@ import {
   mergeExtendedFieldsForEditor,
   editorStateToBillExtendedFields,
   billRecordToExtendedEditorState,
+  buildReopenedBillEditorState,
   mergeBillExtendedFieldsForDuplicate,
   parseEditorNumberInput,
 } from './extendedInvoiceFields';
@@ -111,6 +112,7 @@ import {
 } from './sampleTestFiles';
 import {
   auditBillDraftOrRecord,
+  evaluateBillSaveReviewRouting,
   computeSupplierSummary,
   exportMasterRowsToCsv,
   exportBillsToJsonFile,
@@ -142,6 +144,8 @@ import {
   recordManualFieldEdit,
   mergeFieldEvidenceForEditor,
   mergeBillFieldEvidenceForDuplicate,
+  normalizeGlobalConfidenceScore,
+  buildImportedExcelBillRecord,
 } from './fieldEvidence';
 import {
   type LineItemTaxMode,
@@ -1216,12 +1220,14 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   const resetActiveScannerDraft = useCallback(() => {
     activeDraftIdentityRef.current = '';
+    setActiveAutoSavedBillId(null);
     setUploadedFileName('');
     setUploadedFileSize('');
     setUploadedFileType('');
     setPreviewImages([]);
     setActivePageIndex(0);
     setExtractedText('');
+    setConfidenceScore(0);
     setShopName('');
     setSellerGstin('');
     setBuyerName('');
@@ -1443,9 +1449,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       activeDraftIdentityRef.current =
         options?.draftKey || `${fileName}::${result.invoiceNumber || ''}::${Date.now()}`;
 
+      const normalizedConfidence = normalizeGlobalConfidenceScore(result.confidence);
       setExtractedText(result.exactRawText);
       setDetectedType(result.docType);
-      setConfidenceScore(result.confidence);
+      setConfidenceScore(normalizedConfidence);
       setShopName(result.shopName);
       setSellerGstin(result.sellerGstin);
       setBuyerName(result.buyerName);
@@ -1498,7 +1505,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           pageCount,
           ocrLanguage: ocrLang,
           extractedText: result.exactRawText,
-          confidence: result.confidence,
+          confidence: normalizedConfidence,
           createdAt: nowStr,
         };
         setSavedDocuments((prev) => [newDoc, ...prev]);
@@ -1522,7 +1529,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             otherCharges: persistedExtended.otherCharges,
             roundOff: persistedExtended.roundOff,
             grandTotal: result.grandTotal !== undefined ? result.grandTotal : result.subtotal || 0,
-            confidence: result.confidence,
+            confidence: normalizedConfidence,
             items: protectedItems,
             taxMode: result.taxMode,
             discountBasis: result.discountBasis,
@@ -1530,18 +1537,14 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           },
           []
         );
-        const autoNeedsReview =
-          Boolean(options?.forceNeedsReview) ||
-          auditCheck.status !== 'VERIFIED' ||
-          !Number.isFinite(result.confidence) ||
-          result.confidence <= 0 ||
-          result.confidence < 85;
-        const initialApproval: BillApprovalStatus =
-          currentFirmRole === 'Staff'
-            ? 'Pending Review'
-            : autoNeedsReview
-            ? 'Pending Review'
-            : 'Approved';
+        const reviewRouting = evaluateBillSaveReviewRouting({
+          rawConfidence: result.confidence,
+          auditStatus: auditCheck.status,
+          firmRole: currentFirmRole,
+          forceNeedsReview: Boolean(options?.forceNeedsReview),
+        });
+        const autoNeedsReview = reviewRouting.autoNeedsReview;
+        const initialApproval: BillApprovalStatus = reviewRouting.initialApproval;
 
         const newBill: NoSQLBillRecord = {
           id: `BILL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1563,7 +1566,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           taxAmount: result.taxAmount || 0,
           discountAmount: result.discountAmount || 0,
           grandTotal: result.grandTotal !== undefined ? result.grandTotal : result.subtotal || 0,
-          confidence: result.confidence,
+          confidence: reviewRouting.normalizedConfidence,
           rawText: result.exactRawText,
           createdAt: nowStr,
           extraHeaderFields: result.extraHeaderFields || {},
@@ -1969,10 +1972,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       setScanStepIndex(3);
       setOcrProgressPercent(100);
 
-      const reportedAiConfidence =
-        Number.isFinite(Number(d.confidence)) && Number(d.confidence) > 0
-          ? Math.min(100, Number(Number(d.confidence).toFixed(1)))
-          : 0;
+      const reportedAiConfidence = normalizeGlobalConfidenceScore(d.confidence);
 
       const autoSaveOutcome = applyExtractedDataToState(
         fileName,
@@ -2968,31 +2968,21 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           }
         }
 
-        importedBills.push({
-          id: `XLSX-${Date.now()}-${idx}`,
-          fileName: fileNameVal,
-          shopName: sellerVal,
-          sellerGstin: sellerGstinVal,
-          buyerName: '',
-          buyerGstin: '',
-          invoiceNumber: invVal,
-          billDate: billDateVal,
-          placeOfSupply: '',
-          voucherType: 'Imported Bill',
-          paymentMode: 'Excel',
-          subtotal: totalVal,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          taxAmount: 0,
-          discountAmount: 0,
-          grandTotal: totalVal,
-          confidence: 100,
-          rawText: JSON.stringify(row, null, 2),
-          createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-          extraHeaderFields: {},
-          items: parsedProducts,
-        });
+        importedBills.push(
+          buildImportedExcelBillRecord({
+            id: `XLSX-${Date.now()}-${idx}`,
+            clientId: activeClientId,
+            fileName: fileNameVal,
+            shopName: sellerVal,
+            sellerGstin: sellerGstinVal,
+            invoiceNumber: invVal,
+            billDate: billDateVal,
+            totalVal,
+            items: parsedProducts,
+            rawRow: row,
+            createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          })
+        );
       });
 
       setSavedBills((prev) => [...importedBills, ...prev]);
@@ -3289,16 +3279,14 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     const resolvedShopName = shopName.trim() || 'Shop / Vendor';
     const resolvedInvoiceNumber = invoiceNumber.trim() || `INV-${Date.now().toString().slice(-5)}`;
 
-    const autoNeedsReview =
-      currentBillAudit.status !== 'VERIFIED' ||
-      (confidenceScore || 100) < 85 ||
-      Boolean(liveBoundaryAnalysis?.requiresManualReview);
-    const initialApproval: BillApprovalStatus =
-      currentFirmRole === 'Staff'
-        ? 'Pending Review'
-        : autoNeedsReview
-        ? 'Pending Review'
-        : 'Approved';
+    const reviewRouting = evaluateBillSaveReviewRouting({
+      rawConfidence: confidenceScore,
+      auditStatus: currentBillAudit.status,
+      firmRole: currentFirmRole,
+      boundaryRequiresManualReview: Boolean(liveBoundaryAnalysis?.requiresManualReview),
+    });
+    const autoNeedsReview = reviewRouting.autoNeedsReview;
+    const initialApproval: BillApprovalStatus = reviewRouting.initialApproval;
 
     const newBill: NoSQLBillRecord = {
       id: `BILL-${Date.now()}`,
@@ -3320,7 +3308,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       taxAmount,
       discountAmount,
       grandTotal: effectiveSaveGrandTotal,
-      confidence: confidenceScore || 100,
+      confidence: reviewRouting.normalizedConfidence,
       rawText: extractedText,
       createdAt: nowStr,
       extraHeaderFields,
@@ -4081,35 +4069,38 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   const handleJumpToFixBill = (billId: string) => {
     const target = savedBills.find((b) => b.id === billId);
     if (!target) return;
-    activeDraftIdentityRef.current = target.id;
+    const reopened = buildReopenedBillEditorState(target);
+    activeDraftIdentityRef.current = reopened.activeDraftIdentity;
+    setActiveAutoSavedBillId(reopened.activeAutoSavedBillId);
     setActiveBoundaryAnalysis(billBoundaryAnalysisMapRef.current.get(billId) ?? null);
     setInspectedBatchItem(null);
     setIsBoundaryBannerCollapsed(false);
     setPendingDuplicateSave(null);
-    setUploadedFileName(target.fileName);
-    setShopName(target.shopName);
-    setSellerGstin(target.sellerGstin);
-    setBuyerName(target.buyerName);
-    setBuyerGstin(target.buyerGstin);
-    setInvoiceNumber(target.invoiceNumber);
-    setBillDate(target.billDate);
-    setPlaceOfSupply(target.placeOfSupply);
-    setVoucherType(target.voucherType);
-    setPaymentMode(target.paymentMode);
-    setExtraHeaderFields(target.extraHeaderFields || {});
-    setCgstAmount(target.cgstAmount);
-    setSgstAmount(target.sgstAmount);
-    setIgstAmount(target.igstAmount);
-    setTaxAmount(target.taxAmount);
-    setDiscountAmount(target.discountAmount);
-    setBillItems(target.items || []);
-    setExtractedSubtotal(Number.isFinite(target.subtotal) ? target.subtotal : null);
-    setExtractedGrandTotal(Number.isFinite(target.grandTotal) ? target.grandTotal : null);
-    setDetectedTaxMode(target.items?.[0]?.taxMode || 'exclusive');
-    setDetectedDiscountBasis(target.items?.[0]?.discountBasis || 'before_tax');
-    setExtractedText(target.rawText || '');
-    applyExtendedEditorState(billRecordToExtendedEditorState(target));
-    applyFieldEvidenceState(target.fieldEvidence ? { ...target.fieldEvidence } : {});
+    setUploadedFileName(reopened.uploadedFileName);
+    setConfidenceScore(reopened.confidenceScore);
+    setShopName(reopened.shopName);
+    setSellerGstin(reopened.sellerGstin);
+    setBuyerName(reopened.buyerName);
+    setBuyerGstin(reopened.buyerGstin);
+    setInvoiceNumber(reopened.invoiceNumber);
+    setBillDate(reopened.billDate);
+    setPlaceOfSupply(reopened.placeOfSupply);
+    setVoucherType(reopened.voucherType);
+    setPaymentMode(reopened.paymentMode);
+    setExtraHeaderFields(reopened.extraHeaderFields);
+    setCgstAmount(reopened.cgstAmount);
+    setSgstAmount(reopened.sgstAmount);
+    setIgstAmount(reopened.igstAmount);
+    setTaxAmount(reopened.taxAmount);
+    setDiscountAmount(reopened.discountAmount);
+    setBillItems(reopened.billItems);
+    setExtractedSubtotal(reopened.extractedSubtotal);
+    setExtractedGrandTotal(reopened.extractedGrandTotal);
+    setDetectedTaxMode(reopened.detectedTaxMode);
+    setDetectedDiscountBasis(reopened.detectedDiscountBasis);
+    setExtractedText(reopened.extractedText);
+    applyExtendedEditorState(reopened.extendedEditorState);
+    applyFieldEvidenceState(reopened.fieldEvidence);
     setIsTallyModalOpen(false);
     setActiveTab('scanner');
     showToast(`Loaded "${target.invoiceNumber}" into Scanner Editor for correction.`);

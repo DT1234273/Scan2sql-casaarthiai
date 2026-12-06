@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import { getPrerenderedSeoHtml, getCanonicalSitemapEntries, SITE_DOMAIN } from './src/seoContent';
+import { normalizeGeminiExtractionConfidence } from './src/fieldEvidence';
 
 dotenv.config();
 
@@ -351,7 +352,7 @@ async function startServer() {
             timeoutPromise,
           ]);
 
-          const parsed = safeParseJson(response.text ?? '');
+          const parsed = normalizeGeminiExtractionConfidence(safeParseJson(response.text ?? ''));
           if (parsed) {
             if (!parsed.exactRawText && trimmedEmbedded) {
               parsed.exactRawText = trimmedEmbedded;
@@ -734,7 +735,7 @@ async function startServer() {
                 responseMimeType: 'application/json',
               },
             });
-            const parsed = safeParseJson(response.text ?? '');
+            const parsed = normalizeGeminiExtractionConfidence(safeParseJson(response.text ?? ''));
             if (parsed) {
               res.json({
                 success: true,
@@ -766,6 +767,8 @@ async function startServer() {
       extractedAt: new Date().toISOString(),
       invoice: {
         documentType: 'Tax Invoice',
+        confidence: 0,
+        confidenceSource: 'unavailable',
         shopName: 'Extracted Supplier',
         invoiceNumber: invMatch?.[1] || `INV-${Date.now().toString().slice(-6)}`,
         billDate: dateMatch?.[1] || new Date().toISOString().slice(0, 10),

@@ -1,5 +1,6 @@
 import {
   extractStructuredPdfPageEvidence,
+  parseSuppliedConfidenceScore,
   type PdfPageEvidence,
   type TesseractPageEvidence,
 } from './fieldEvidence';
@@ -341,10 +342,8 @@ export function mergeOrderedPageAiData(
     const d = pageOut.aiData;
     if (!d) continue;
 
-    const conf = Number(d.confidence);
-    if (Number.isFinite(conf) && conf > 0) {
-      confidences.push(conf);
-    }
+    const suppliedConf = parseSuppliedConfidenceScore(d.confidence);
+    confidences.push(suppliedConf !== null ? suppliedConf : 0);
 
     for (const key of stringHeaderKeys) {
       const currentVal = String(merged[key] || '').trim();

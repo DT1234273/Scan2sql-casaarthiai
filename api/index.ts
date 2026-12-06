@@ -394,8 +394,26 @@ Return ONLY a valid JSON object matching this exact schema:
             timeoutPromise,
           ]);
 
-          const parsed = safeParseJson(response.text ?? '');
-          if (parsed) {
+          const parsedRaw = safeParseJson(response.text ?? '');
+          if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
+            const rawConf = parsedRaw.confidence;
+            const numConf =
+              rawConf === undefined || rawConf === null || rawConf === '' || typeof rawConf === 'boolean'
+                ? NaN
+                : typeof rawConf === 'number'
+                ? rawConf
+                : typeof rawConf === 'string' && rawConf.trim() !== ''
+                ? Number(rawConf.trim())
+                : NaN;
+            const validConf =
+              Number.isFinite(numConf) && numConf >= 0 && numConf <= 100
+                ? Number(numConf.toFixed(1))
+                : null;
+            const parsed = {
+              ...parsedRaw,
+              confidence: validConf !== null ? validConf : 0,
+              confidenceSource: validConf !== null && validConf > 0 ? 'model_reported' : 'unavailable',
+            };
             if (!parsed.exactRawText && trimmedEmbedded) {
               parsed.exactRawText = trimmedEmbedded;
             }

@@ -243,7 +243,68 @@ function parseValidPageNumber(val: unknown, maxPageCount?: number): number | und
   return num;
 }
 
+/**
+ * Strictly validates a supplied 0..100 confidence score.
+ * - Preserves 0 as 0 when 0 is explicitly supplied.
+ * - Preserves valid finite numbers in [0, 100].
+ * - Rejects undefined, null, empty strings, booleans, NaN/Infinity, and out-of-range (< 0 or > 100) values as null.
+ */
+export function parseSuppliedConfidenceScore(val: unknown): number | null {
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean') {
+    return null;
+  }
+  const num =
+    typeof val === 'number'
+      ? val
+      : typeof val === 'string' && val.trim() !== ''
+      ? Number(val.trim())
+      : NaN;
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    return null;
+  }
+  return Number(num.toFixed(1));
+}
+
+/**
+ * Normalizes any global confidence score to the application's numeric contract [0, 100]:
+ * - Valid supplied score in [0, 100] (including 0) is preserved.
+ * - Missing, null, non-numeric, or out-of-range (< 0 or > 100) confidence becomes 0 (unavailable),
+ *   never 92 or 100.
+ */
+export function normalizeGlobalConfidenceScore(val: unknown): number {
+  const supplied = parseSuppliedConfidenceScore(val);
+  return supplied !== null ? supplied : 0;
+}
+
+/**
+ * Normalizes the top-level confidence on a parsed Gemini extraction payload without
+ * fabricating a default score (such as 92 or 100) when confidence is omitted, null,
+ * zero, non-numeric, or out-of-range.
+ */
+export function normalizeGeminiExtractionConfidence<T extends Record<string, unknown>>(
+  rawPayload: T | null | undefined
+): (Omit<T, 'confidence' | 'confidenceSource'> & {
+  confidence: number;
+  confidenceSource: ConfidenceSource;
+}) | null {
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+    return null;
+  }
+  const supplied = parseSuppliedConfidenceScore(rawPayload.confidence);
+  const normalizedConfidence = supplied !== null ? supplied : 0;
+  const confidenceSource: ConfidenceSource =
+    supplied !== null && supplied > 0 ? 'model_reported' : 'unavailable';
+  return {
+    ...rawPayload,
+    confidence: normalizedConfidence,
+    confidenceSource,
+  };
+}
+
 function parseValidConfidence(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean') {
+    return undefined;
+  }
   let num = typeof val === 'number' ? val : typeof val === 'string' && val.trim() ? Number(val.trim()) : NaN;
   if (!Number.isFinite(num)) return undefined;
   // Support 0..1 probability scale only if strictly between 0 and 1 (exclusive of 0 and 1)
@@ -1504,3 +1565,118 @@ export function stripFieldEvidenceForAccountingExport(bill: NoSQLBillRecord): Om
       : [],
   };
 }
+
+/**
+ * Builds provenance records for spreadsheet-imported (Excel/CSV) bills.
+ * Distinguishes spreadsheet-imported data from OCR-extracted data by setting
+ * `confidenceSource: 'unavailable'`, `confidenceValue: undefined`, `isCalibrated: false`,
+ * and `evidenceVerification: 'unavailable'` without fabricating OCR confidence.
+ */
+export function buildExcelImportFieldEvidence(params: {
+  fileName: string;
+  shopName: string;
+  sellerGstin: string;
+  invoiceNumber: string;
+  billDate: string;
+  voucherType: string;
+  paymentMode: string;
+  subtotal: number;
+  grandTotal: number;
+  items: NoSQLBillItem[];
+}): FieldEvidenceMap {
+  const snippet = clampSnippet(
+    `Spreadsheet import (${params.fileName || 'Excel/CSV'}) — no OCR confidence`
+  );
+  const makeUnavailableRecord = (): FieldEvidenceRecord => ({
+    sourceLayer: 'unknown',
+    ...(snippet ? { evidenceSnippet: snippet } : {}),
+    confidenceSource: 'unavailable',
+    isCalibrated: false,
+    evidenceVerification: 'unavailable',
+    userEdited: false,
+  });
+
+  const evidence: FieldEvidenceMap = {
+    shopName: makeUnavailableRecord(),
+    invoiceNumber: makeUnavailableRecord(),
+    billDate: makeUnavailableRecord(),
+    voucherType: makeUnavailableRecord(),
+    paymentMode: makeUnavailableRecord(),
+    subtotal: makeUnavailableRecord(),
+    grandTotal: makeUnavailableRecord(),
+  };
+
+  if (params.sellerGstin && params.sellerGstin.trim().length > 0) {
+    evidence.sellerGstin = makeUnavailableRecord();
+  }
+
+  (params.items || []).forEach((_item, idx) => {
+    evidence[`items[${idx}]`] = makeUnavailableRecord();
+  });
+
+  return evidence;
+}
+
+/**
+ * Constructs a NoSQLBillRecord from an imported Excel/CSV spreadsheet row.
+ * Never assigns fabricated OCR confidence (such as 100); sets `confidence: 0`
+ * (unavailable) and attaches `fieldEvidence` with `confidenceSource: 'unavailable'`,
+ * while preserving all imported values, arithmetic, and export contracts.
+ */
+export function buildImportedExcelBillRecord(params: {
+  id: string;
+  clientId?: string;
+  fileName: string;
+  shopName: string;
+  sellerGstin: string;
+  invoiceNumber: string;
+  billDate: string;
+  totalVal: number;
+  items: NoSQLBillItem[];
+  rawRow: Record<string, unknown>;
+  createdAt: string;
+}): NoSQLBillRecord {
+  const voucherType = 'Imported Bill';
+  const paymentMode = 'Excel';
+  const fieldEvidence = buildExcelImportFieldEvidence({
+    fileName: params.fileName,
+    shopName: params.shopName,
+    sellerGstin: params.sellerGstin,
+    invoiceNumber: params.invoiceNumber,
+    billDate: params.billDate,
+    voucherType,
+    paymentMode,
+    subtotal: params.totalVal,
+    grandTotal: params.totalVal,
+    items: params.items,
+  });
+
+  return {
+    id: params.id,
+    ...(params.clientId ? { clientId: params.clientId } : {}),
+    fileName: params.fileName,
+    shopName: params.shopName,
+    sellerGstin: params.sellerGstin,
+    buyerName: '',
+    buyerGstin: '',
+    invoiceNumber: params.invoiceNumber,
+    billDate: params.billDate,
+    placeOfSupply: '',
+    voucherType,
+    paymentMode,
+    subtotal: params.totalVal,
+    cgstAmount: 0,
+    sgstAmount: 0,
+    igstAmount: 0,
+    taxAmount: 0,
+    discountAmount: 0,
+    grandTotal: params.totalVal,
+    confidence: 0,
+    rawText: JSON.stringify(params.rawRow, null, 2),
+    createdAt: params.createdAt,
+    extraHeaderFields: {},
+    items: params.items,
+    fieldEvidence,
+  };
+}
+
