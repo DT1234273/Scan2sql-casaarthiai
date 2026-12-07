@@ -669,7 +669,8 @@ export const DEDICATED_SEO_PAGES: Record<string, SeoLandingPageSpec> = {
     workflowSteps: [
       {
         title: '1. Upload Any PDF or Image Document',
-        detail: 'Supports multi-page PDFs (up to 5 pages per scan pass) and high-resolution JPG/PNG images.',
+        detail:
+          'Supports multi-page PDFs (up to 10 pages per PDF technical limit, processed sequentially) and high-resolution JPG/PNG images.',
       },
       {
         title: '2. 2.0x High-DPI Canvas Contrast Enhancement',
@@ -1870,7 +1871,7 @@ export const PRACTICE_PRICING_PLANS: PracticePricingPlanSpec[] = [
     ctaHref: '/app',
     features: [
       '3 no-login demo scans/day per browser + 3 sample invoices',
-      'Single & batch invoice upload queue (up to 5 pages/scan pass)',
+      'Single & batch invoice upload queue (up to 10 pages/PDF technical limit)',
       'TallyPrime XML & Excel (.xlsx) export',
       'Client-wise GSTIN workspace profile for workflow evaluation',
     ],
@@ -1924,7 +1925,7 @@ export const PRACTICE_PRICING_PLANS_HI: PracticePricingPlanSpec[] = [
     ctaHref: '/app',
     features: [
       'प्रतिदिन 3 बिना-लॉगिन डेमो स्कैन + 3 सैंपल इनवॉइस',
-      'सिंगल और बैच अपलोड क्यू (प्रति स्कैन पास 5 पेज तक)',
+      'सिंगल और बैच अपलोड क्यू (प्रति PDF 10 पेज तक तकनीकी सीमा)',
       'TallyPrime XML और Excel (.xlsx) एक्सपोर्ट',
       'वर्कफ़्लो मूल्यांकन के लिए क्लाइंट-वाइज़ GSTIN वर्कस्पेस',
     ],
@@ -2649,7 +2650,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         </section>
         <section>
           <h2>How Plan Differences Work in Practice</h2>
-          <p><strong>Starter / Trial (₹0 / month):</strong> Includes 3 built-in GST sample invoices plus up to 3 custom file scans per browser per day without login, single and batch uploads (up to 5 pages rendered per visual scan pass), 15-digit GSTIN Mod-36 checksum validation, and exports to <a href="/gst-invoice-to-tally">TallyPrime XML</a> and <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>.</p>
+          <p><strong>Starter / Trial (₹0 / month):</strong> Includes 3 built-in GST sample invoices plus up to 3 custom file scans per browser per day without login, single and batch workspace uploads (subject to the pipeline technical maximum of up to 10 pages per PDF and 20 MB per file; 11+ page PDFs are rejected without silent truncation), 15-digit GSTIN Mod-36 checksum validation, and exports to <a href="/gst-invoice-to-tally">TallyPrime XML</a> and <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>.</p>
           <p><strong>CA Practice Pro (₹1,499 / month):</strong> Designed for solo CAs and GST practitioners managing multiple monthly retainer clients, adding client-wise GSTIN workspace separation, the 6-status <a href="/gstr-2b-reconciliation-excel">GSTR-2B JSON &amp; Excel Reconciliation</a> engine (7-sheet workbook), Zoho Books CSV and Busy Accounting Excel exports, and extended e-Invoice IRN, e-Way Bill, bank IFSC, and Bill of Entry field extraction.</p>
           <p><strong>Firm / Enterprise (₹3,999 / month):</strong> Built for multi-partner CA firms needing firm-wide multi-client workspaces, role-based team access (Owner/CA, Reviewer, and Staff roles), maker-checker bill approval workflows with audit trails, and programmatic access to <a href="/api-docs">POST /api/v1/extract</a> (enforced rate limit: 30 requests/minute per API key hash and 15 MB maximum payload). Commercial billing and firm pilot onboarding are configured via <a href="/contact">Contact &amp; Book a Demo</a>.</p>
           <p>Explore <a href="/features">all implemented GST practice features</a>, review our <a href="/security">Security &amp; Data Isolation architecture</a>, or <a href="/contact">Contact us to book a CA firm pilot walkthrough</a>.</p>

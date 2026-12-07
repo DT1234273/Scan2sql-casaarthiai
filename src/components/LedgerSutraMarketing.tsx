@@ -4075,7 +4075,7 @@ export const LedgerSutraRouteView: React.FC<{
             <div className="space-y-1.5">
               <div className="font-bold text-[var(--text-main)]">Starter / Trial (₹0 / month)</div>
               <p className="text-[var(--text-muted)] leading-relaxed">
-                Includes 3 built-in GST sample invoices plus up to 3 custom file scans per browser per day without login, single and batch uploads (up to 5 pages rendered per visual scan pass), and live workspace evaluation of TallyPrime XML and Excel (.xlsx) output.
+                Includes 3 built-in GST sample invoices plus up to 3 custom file scans per browser per day without login, single and batch workspace uploads (subject to the pipeline technical maximum of up to 10 pages per PDF and 20 MB per file; 11+ page PDFs are rejected without silent truncation), and live workspace evaluation of TallyPrime XML and Excel (.xlsx) output.
               </p>
             </div>
             <div className="space-y-1.5">
