@@ -43,6 +43,10 @@ import {
   BUSY_EXCEL_COLUMN_MAPPING_DOCS,
 } from '../tallyAndExports';
 import {
+  formatAccountDeletionSummary,
+  type AccountDataDeletionResult,
+} from '../accountDeletion';
+import {
   parseGstr2bJsonString,
   parseGstr2bExcelBuffer,
   buildSampleGstr2bFromBooks,
@@ -1240,7 +1244,14 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {clients.map((c) => {
+              {clients.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-6 px-3 text-center text-slate-400">
+                    No client workspaces saved. Click &quot;+ New Client&quot; above to create one.
+                  </td>
+                </tr>
+              ) : (
+                clients.map((c) => {
                 const isSelected = c.id === activeClientId;
                 return (
                   <tr
@@ -1332,7 +1343,8 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                     </td>
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
@@ -1524,7 +1536,7 @@ export interface AccuracyAndApiPanelProps {
   onGenerateApiKey?: (name: string) => Promise<{ rawKey: string; record: UserApiKeyRecord } | null>;
   onCreateApiKey?: (name: string) => Promise<{ rawKey: string; record: UserApiKeyRecord }>;
   onRevokeApiKey: (keyId: string, keyHash?: string) => Promise<void>;
-  onDeleteAllUserData?: () => Promise<void>;
+  onDeleteAllUserData?: () => Promise<AccountDataDeletionResult | void>;
   onNavigateToApiDocs?: () => void;
   showToast?: (msg: string) => void;
 }
@@ -1532,6 +1544,7 @@ export interface AccuracyAndApiPanelProps {
 export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
   bills,
   apiKeys,
+  isLoggedIn = false,
   onGenerateApiKey,
   onCreateApiKey,
   onRevokeApiKey,
@@ -1545,6 +1558,12 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
   const [justCreatedRawKey, setJustCreatedRawKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [isDeletingAccountData, setIsDeletingAccountData] = useState(false);
+  const [deletionFeedback, setDeletionFeedback] = useState<{
+    status: 'completed' | 'partial_failure' | 'failed';
+    message: string;
+    retryable: boolean;
+  } | null>(null);
 
   const handleUploadGroundTruth = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1884,33 +1903,83 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
             Delete My Data — Self-Service Account Purge (Part 9.3)
           </h3>
           <p className="text-xs text-slate-300">
-            Permanently delete all clients, scanned invoices, documents, team records, and API keys stored under your account in Firestore and local storage.
+            Permanently delete all clients, scanned invoices, documents, team records, API keys, and cached workspace settings stored under your account in Firestore and local browser storage. This deletes your application data only; your Google Sign-In authentication account remains intact.
           </p>
+          {deletionFeedback && (
+            <div
+              role="status"
+              className={`p-3 rounded-xl border text-xs ${
+                deletionFeedback.status === 'completed'
+                  ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-200'
+                  : deletionFeedback.status === 'partial_failure'
+                  ? 'bg-amber-950/50 border-amber-700/70 text-amber-200'
+                  : 'bg-rose-950/60 border-rose-700/70 text-rose-200'
+              }`}
+            >
+              {deletionFeedback.message}
+            </div>
+          )}
           <div>
             {confirmDeleteAccount ? (
-              <div className="inline-flex items-center gap-2 bg-rose-950/60 px-3 py-2 rounded-xl border border-rose-600">
+              <div className="inline-flex flex-wrap items-center gap-2 bg-rose-950/60 px-3 py-2 rounded-xl border border-rose-600">
                 <span className="text-xs text-rose-200 font-semibold">
-                  Are you sure? This will permanently erase all your workspaces and bills:
+                  Are you sure? This will permanently erase all your workspaces, bills, documents, and local settings:
                 </span>
                 <button
+                  disabled={isDeletingAccountData}
                   onClick={async () => {
-                    await onDeleteAllUserData();
-                    setConfirmDeleteAccount(false);
+                    if (isDeletingAccountData) return;
+                    setIsDeletingAccountData(true);
+                    setDeletionFeedback(null);
+                    try {
+                      const result = await onDeleteAllUserData();
+                      if (result && typeof result === 'object' && 'status' in result) {
+                        setDeletionFeedback({
+                          status: result.status,
+                          message: formatAccountDeletionSummary(result, isLoggedIn),
+                          retryable: result.retryable,
+                        });
+                        if (result.status === 'completed') {
+                          setConfirmDeleteAccount(false);
+                        }
+                      } else {
+                        setConfirmDeleteAccount(false);
+                      }
+                    } catch {
+                      const fallbackMessage =
+                        'Account data deletion failed due to an unexpected error. Please retry.';
+                      setDeletionFeedback({
+                        status: 'failed',
+                        message: fallbackMessage,
+                        retryable: true,
+                      });
+                      if (showToast) showToast(fallbackMessage);
+                    } finally {
+                      setIsDeletingAccountData(false);
+                    }
                   }}
-                  className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+                  className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold"
                 >
-                  Confirm Delete All My Data
+                  {isDeletingAccountData
+                    ? 'Deleting...'
+                    : deletionFeedback?.retryable
+                    ? 'Retry Delete All My Data'
+                    : 'Confirm Delete All My Data'}
                 </button>
                 <button
+                  disabled={isDeletingAccountData}
                   onClick={() => setConfirmDeleteAccount(false)}
-                  className="px-2.5 py-1 rounded bg-slate-800 text-slate-300 text-xs"
+                  className="px-2.5 py-1 rounded bg-slate-800 disabled:opacity-60 text-slate-300 text-xs"
                 >
                   Cancel
                 </button>
               </div>
             ) : (
               <button
-                onClick={() => setConfirmDeleteAccount(true)}
+                onClick={() => {
+                  setDeletionFeedback(null);
+                  setConfirmDeleteAccount(true);
+                }}
                 className="px-4 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-xs font-bold"
               >
                 Delete My Data (Purge All Workspaces &amp; Bills)

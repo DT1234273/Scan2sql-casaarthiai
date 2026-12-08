@@ -40,6 +40,11 @@ import {
   buildFirestoreBillRecordPayload,
   parseFirestoreBillDocument,
 } from './extendedInvoiceFields';
+import {
+  executeFirestoreAccountDeletion,
+  type AccountDataDeletionResult,
+  type FirestoreAccountDeletionAdapter,
+} from './accountDeletion';
 
 interface FirebaseAppletConfigShape {
   apiKey?: string;
@@ -746,50 +751,108 @@ export async function deleteApiKeyFromFirestore(
 // ---------------------------------------------------------------------------
 // Delete All User Account Data ("Delete my data")
 // ---------------------------------------------------------------------------
-export async function deleteEntireUserAccountDataFromFirestore(userId: string): Promise<void> {
-  if (!isAuthenticatedOwner(userId)) return;
+function createFirestoreAccountDeletionAdapter(): FirestoreAccountDeletionAdapter {
+  return {
+    listClientIds: async (uid: string) => {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, 'clients'), where('ownerId', '==', uid))
+      );
+      return snap.docs.map((d) => d.id);
+    },
+    listClientBillIds: async (uid: string, clientId: string) => {
+      const snap = await getDocs(
+        query(
+          collection(db, 'users', uid, 'clients', clientId, 'bills'),
+          where('ownerId', '==', uid)
+        )
+      );
+      return snap.docs.map((d) => d.id);
+    },
+    deleteClientBill: async (uid: string, clientId: string, billId: string) => {
+      await deleteDoc(doc(db, 'users', uid, 'clients', clientId, 'bills', billId));
+    },
+    listClientDocumentIds: async (uid: string, clientId: string) => {
+      const snap = await getDocs(
+        query(
+          collection(db, 'users', uid, 'clients', clientId, 'documents'),
+          where('ownerId', '==', uid)
+        )
+      );
+      return snap.docs.map((d) => d.id);
+    },
+    deleteClientDocument: async (uid: string, clientId: string, docId: string) => {
+      await deleteDoc(doc(db, 'users', uid, 'clients', clientId, 'documents', docId));
+    },
+    deleteClientDoc: async (uid: string, clientId: string) => {
+      await deleteDoc(doc(db, 'users', uid, 'clients', clientId));
+    },
+    listLegacyBillIds: async (uid: string) => {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, 'bills'), where('ownerId', '==', uid))
+      );
+      return snap.docs.map((d) => d.id);
+    },
+    deleteLegacyBill: async (uid: string, billId: string) => {
+      await deleteDoc(doc(db, 'users', uid, 'bills', billId));
+    },
+    listLegacyDocumentIds: async (uid: string) => {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, 'documents'), where('ownerId', '==', uid))
+      );
+      return snap.docs.map((d) => d.id);
+    },
+    deleteLegacyDocument: async (uid: string, docId: string) => {
+      await deleteDoc(doc(db, 'users', uid, 'documents', docId));
+    },
+    listTeamMemberIds: async (uid: string) => {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, 'teamMembers'), where('ownerId', '==', uid))
+      );
+      return snap.docs.map((d) => d.id);
+    },
+    deleteTeamMember: async (uid: string, memberId: string) => {
+      await deleteDoc(doc(db, 'users', uid, 'teamMembers', memberId));
+    },
+    listApiKeys: async (uid: string) => {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, 'apiKeys'), where('ownerId', '==', uid))
+      );
+      return snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          keyHash: typeof data.keyHash === 'string' && data.keyHash ? data.keyHash : undefined,
+        };
+      });
+    },
+    deleteApiKey: async (uid: string, keyId: string) => {
+      await deleteDoc(doc(db, 'users', uid, 'apiKeys', keyId));
+    },
+    deleteUserProfile: async (uid: string) => {
+      await deleteDoc(doc(db, 'users', uid));
+    },
+  };
+}
 
-  const uid = userId;
-
-  try {
-    // 1. Delete all clients and nested bills/documents
-    const clientsSnap = await getDocs(
-      query(collection(db, 'users', uid, 'clients'), where('ownerId', '==', uid))
-    );
-    for (const cDoc of clientsSnap.docs) {
-      await deleteClientFromFirestore(uid, cDoc.id);
-    }
-    // 2. Delete legacy root bills & documents
-    const legacyBills = await getDocs(
-      query(collection(db, 'users', uid, 'bills'), where('ownerId', '==', uid))
-    );
-    for (const bDoc of legacyBills.docs) {
-      await deleteDoc(bDoc.ref);
-    }
-    const legacyDocs = await getDocs(
-      query(collection(db, 'users', uid, 'documents'), where('ownerId', '==', uid))
-    );
-    for (const dDoc of legacyDocs.docs) {
-      await deleteDoc(dDoc.ref);
-    }
-    // 3. Delete team members & API keys
-    const teamSnap = await getDocs(
-      query(collection(db, 'users', uid, 'teamMembers'), where('ownerId', '==', uid))
-    );
-    for (const mDoc of teamSnap.docs) {
-      await deleteDoc(mDoc.ref);
-    }
-    const keysSnap = await getDocs(
-      query(collection(db, 'users', uid, 'apiKeys'), where('ownerId', '==', uid))
-    );
-    for (const kDoc of keysSnap.docs) {
-      await deleteDoc(kDoc.ref);
-    }
-    // 4. Delete user profile document
-    await deleteDoc(doc(db, 'users', uid));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
-  }
+export async function deleteEntireUserAccountDataFromFirestore(
+  userId: string,
+  knownClientIds: string[] = []
+): Promise<AccountDataDeletionResult> {
+  const cur = auth.currentUser;
+  return executeFirestoreAccountDeletion({
+    actorUid: cur?.uid,
+    actorEmailVerified: cur?.emailVerified === true,
+    targetUserId: userId,
+    knownClientIds,
+    adapter: createFirestoreAccountDeletionAdapter(),
+    revokeApiKeyHash: async (keyHash: string) => {
+      await fetch('/api/v1/keys/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keyHash }),
+      });
+    },
+  });
 }
 
 function parseBillSnapshotDoc(docId: string, d: Record<string, unknown>): NoSQLBillRecord {
@@ -912,11 +975,6 @@ export function subscribeToUserAccountHistory(
           createdAt: String(d.createdAt || ''),
         });
       });
-      if (list.length === 0) {
-        const defaultClient = { ...DEFAULT_CA_CLIENT, ownerId: uid };
-        saveClientToFirestore(uid, defaultClient).catch(() => {});
-        list.push(defaultClient);
-      }
       callbacks.onClientsUpdate(list);
     },
     (err) => {

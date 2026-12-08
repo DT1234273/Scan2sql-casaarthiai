@@ -2271,32 +2271,34 @@ export const DATA_DELETION_SECTIONS: Array<{
   {
     title: '2. How to Delete Individual Bills or Verbatim Text Records',
     paragraphs: [
-      'In the Merged Excel Sheet tab or Exact Text History tab, click the Delete (trash icon) button next to any invoice row or document transcript, or use "Clear Sheet" to remove all bills in the active view. This immediately deletes the record from your active state, updates browser localStorage, and calls deleteBillFromUserAccount / deleteDocumentFromUserAccount to remove the document from Firestore (/users/{uid}/clients/{clientId}/bills/{billId}).',
+      'In the Merged Excel Sheet tab or Exact Text History tab, click the Delete (trash icon) button next to any individual invoice row or document transcript. This removes that record from your active workspace state, updates local browser storage when signed out, and calls deleteBillFromUserAccount or deleteDocumentFromUserAccount when signed in to remove the document from Firestore (/users/{uid}/clients/{clientId}/bills/{billId} or /documents/{docId}).',
     ],
   },
   {
     title: '3. How to Delete an Entire Client Workspace',
     paragraphs: [
-      'Open the Clients & Team tab in the workspace. You can archive a client or click Delete on any non-default client profile. Deleting a client invokes deleteClientFromFirestore, which removes the client profile document (/users/{uid}/clients/{clientId}) and purges all bills and documents stored under that client.',
+      'Open the Clients & Team tab in the workspace. You can archive a client or click Delete on any non-default client profile. When signed in, deleting a client invokes deleteClientFromFirestore, which removes the client profile document (/users/{uid}/clients/{clientId}) along with all bills and documents stored under that client.',
     ],
   },
   {
-    title: '4. How to Purge Your Entire Account & Cloud Data in One Click',
+    title: '4. How to Purge All Account Workspace Data (Tab 7: Accuracy & API / Delete My Data)',
     paragraphs: [
-      'In the Clients & Team tab (or account controls), trigger Complete Account Data Deletion. This executes deleteEntireUserAccountDataFromFirestore(uid), which permanently deletes:',
+      'Open Tab 7: Accuracy & API in the workspace, scroll to "Delete My Data — Self-Service Account Purge", click "Delete My Data (Purge All Workspaces & Bills)", and confirm. When signed in, this executes deleteEntireUserAccountDataFromFirestore(uid) with ownership verification, and clears browser storage and in-memory workspace state upon completion:',
     ],
     bullets: [
-      'Every bill and document inside /users/{uid}/clients/{clientId}/bills and /documents across all clients.',
-      'Every client profile document inside /users/{uid}/clients.',
-      'All team member records (/users/{uid}/teamMembers) and API key hashes (/users/{uid}/apiKeys).',
+      'Every user-owned bill and document inside /users/{uid}/clients/{clientId}/bills and /documents across all client workspaces.',
+      'Every client profile document inside /users/{uid}/clients (retained only if a nested deletion fails so a retry can finish safely).',
       'Any legacy root /users/{uid}/bills and /users/{uid}/documents records.',
-      'The root user profile document (/users/{uid}) and all local browser storage keys (ledgersutra_bills_v4, ledgersutra_documents_v4, ledgersutra_clients_v4, ledgersutra_tally_settings_v4).',
+      'Team member records (/users/{uid}/teamMembers) and API key hashes (/users/{uid}/apiKeys) for owner-role accounts, plus best-effort server revocation of deleted API key hashes.',
+      'The root user profile document (/users/{uid}), deleted once all child collections succeed.',
+      'All four account localStorage keys (ledgersutra_bills_v4, ledgersutra_documents_v4, ledgersutra_clients_v4, ledgersutra_tally_settings_v4, plus cached active client ID ledgersutra_active_client_id_v4) and active in-memory React workspace state.',
+      'Honest failure & retry behaviour: If Firestore reports a permission or network error, no false success message is shown. Partial deletions report the remaining failures clearly and can be safely retried.',
     ],
   },
   {
-    title: '5. Support & Compliance Assistance',
+    title: '5. Account Data Deletion vs. Authentication Account Deletion',
     paragraphs: [
-      'If you require assistance revoking an API key hash or verifying account deletion for a firm audit, contact support@casaarthiai.in.',
+      '"Delete My Data" permanently erases your CA Saarthi AI workspace data stored in Firestore and local browser storage, but it does not delete your Google account or Firebase Authentication login record. You remain signed in until you click Sign Out in the workspace header, and you can revoke CA Saarthi AI access anytime from your Google Account third-party access settings. To request removal of your Firebase Authentication user record or assistance verifying account deletion for a firm audit, contact support@casaarthiai.in.',
     ],
   },
 ];

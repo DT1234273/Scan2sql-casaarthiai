@@ -74,6 +74,11 @@ import {
   type User,
 } from './firebase';
 import {
+  runCompleteAccountDataDeletion,
+  formatAccountDeletionSummary,
+  type AccountDataDeletionResult,
+} from './accountDeletion';
+import {
   CAClientProfile,
   DEFAULT_CLIENT_ID,
   DEFAULT_CLIENT_PROFILE,
@@ -937,6 +942,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   });
   const savedBillsRef = useRef<NoSQLBillRecord[]>(savedBills);
   savedBillsRef.current = savedBills;
+  const suppressPostDeletionResyncRef = useRef<boolean>(false);
+  const lastSignedInProfileSyncSigRef = useRef<string | null>(null);
   const [activeAutoSavedBillId, setActiveAutoSavedBillId] = useState<string | null>(null);
 
   const [savedDocuments, setSavedDocuments] = useState<SavedDocumentRecord[]>(() => {
@@ -981,14 +988,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   useEffect(() => {
     if (!isAuthReady) return;
     if (!currentUser) {
+      lastSignedInProfileSyncSigRef.current = null;
       return;
     }
 
     const unsubscribeSnapshot = subscribeToUserAccountHistory(currentUser.uid, activeClientId, {
       onClientsUpdate: (cloudClients) => {
-        if (cloudClients.length > 0) {
-          setClients(cloudClients);
-        }
+        setClients(cloudClients);
       },
       onBillsUpdate: (cloudBills) => {
         setSavedBills(cloudBills);
@@ -1066,11 +1072,35 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       .catch(() => {});
   }, [isAuthReady, currentUser]);
 
-  // Debounced persistence: when signed out, save to local guest storage; when signed in, sync preferences to Firestore
+  // Debounced persistence: when signed out, save to local guest storage; when signed in, sync explicit preference changes to Firestore
   useEffect(() => {
     if (!isAuthReady) return;
+
+    if (savedBills.length > 0 || savedDocuments.length > 0) {
+      suppressPostDeletionResyncRef.current = false;
+    }
+
     const timer = setTimeout(() => {
       if (currentUser) {
+        const profileSig = JSON.stringify({
+          uid: currentUser.uid,
+          userMode,
+          selectedColumnKeys,
+          currentFirmRole,
+        });
+        if (suppressPostDeletionResyncRef.current) {
+          lastSignedInProfileSyncSigRef.current = profileSig;
+          return;
+        }
+        // Skip automatic write on initial signed-in boot/reload so deleted profiles are never recreated
+        if (lastSignedInProfileSyncSigRef.current === null) {
+          lastSignedInProfileSyncSigRef.current = profileSig;
+          return;
+        }
+        if (lastSignedInProfileSyncSigRef.current === profileSig) {
+          return;
+        }
+        lastSignedInProfileSyncSigRef.current = profileSig;
         saveUserProfileToFirestore(
           currentUser,
           userMode,
@@ -1080,25 +1110,38 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         ).catch(() => {});
         return;
       }
+
+      if (suppressPostDeletionResyncRef.current) {
+        return;
+      }
+
       try {
-        localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(savedBills));
-        localStorage.setItem(STORAGE_KEYS.DOCUMENTS, JSON.stringify(savedDocuments));
+        const hasStoredBills = localStorage.getItem(STORAGE_KEYS.BILLS) !== null;
+        const hasStoredDocs = localStorage.getItem(STORAGE_KEYS.DOCUMENTS) !== null;
+        if (savedBills.length > 0 || hasStoredBills) {
+          localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(savedBills));
+        }
+        if (savedDocuments.length > 0 || hasStoredDocs) {
+          localStorage.setItem(STORAGE_KEYS.DOCUMENTS, JSON.stringify(savedDocuments));
+        }
         localStorage.setItem(STORAGE_KEYS.SELECTED_COLUMNS, JSON.stringify(selectedColumnKeys));
       } catch {
         // ignore quota issues
       }
-      fetch('/api/nosql/store', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          bills: savedBills,
-          documents: savedDocuments,
-          selectedColumns: selectedColumnKeys,
-        }),
-      }).catch(() => {});
+      if (savedBills.length > 0 || savedDocuments.length > 0) {
+        fetch('/api/nosql/store', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            bills: savedBills,
+            documents: savedDocuments,
+            selectedColumns: selectedColumnKeys,
+          }),
+        }).catch(() => {});
+      }
     }, 350);
     return () => clearTimeout(timer);
-  }, [savedBills, savedDocuments, selectedColumnKeys, isAuthReady, currentUser, userMode]);
+  }, [savedBills, savedDocuments, selectedColumnKeys, isAuthReady, currentUser, userMode, currentFirmRole, tallySettings]);
 
   // Maximum number of products in any multi-product bill (e.g. Grocery Shopping bill with 5 products -> Product 1..Product 5 columns!)
   // NOTE: If all bills have <= 1 item, maxMultiProductCount is 0 so no extra Product columns clutter the table!
@@ -4615,13 +4658,19 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 }}
                 className="bg-transparent text-xs font-semibold text-[var(--text-main)] focus:outline-none max-w-[160px] truncate cursor-pointer"
               >
-                {clients
-                  .filter((c) => !c.archived || c.id === activeClientId)
-                  .map((c) => (
-                    <option key={c.id} value={c.id} className="bg-[var(--bg-card)] text-[var(--text-main)]">
-                      {c.name} ({c.financialYear})
-                    </option>
-                  ))}
+                {clients.filter((c) => !c.archived || c.id === activeClientId).length === 0 ? (
+                  <option value={DEFAULT_CLIENT_ID} className="bg-[var(--bg-card)] text-[var(--text-main)]">
+                    {DEFAULT_CLIENT_PROFILE.name} ({DEFAULT_CLIENT_PROFILE.financialYear})
+                  </option>
+                ) : (
+                  clients
+                    .filter((c) => !c.archived || c.id === activeClientId)
+                    .map((c) => (
+                      <option key={c.id} value={c.id} className="bg-[var(--bg-card)] text-[var(--text-main)]">
+                        {c.name} ({c.financialYear})
+                      </option>
+                    ))
+                )}
               </select>
               <button
                 type="button"
@@ -4889,13 +4938,19 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   }}
                   className="w-full bg-transparent text-xs font-semibold text-[var(--text-main)] focus:outline-none truncate"
                 >
-                  {clients
-                    .filter((c) => !c.archived || c.id === activeClientId)
-                    .map((c) => (
-                      <option key={c.id} value={c.id} className="bg-[var(--bg-card)] text-[var(--text-main)]">
-                        {c.name} ({c.financialYear})
-                      </option>
-                    ))}
+                  {clients.filter((c) => !c.archived || c.id === activeClientId).length === 0 ? (
+                    <option value={DEFAULT_CLIENT_ID} className="bg-[var(--bg-card)] text-[var(--text-main)]">
+                      {DEFAULT_CLIENT_PROFILE.name} ({DEFAULT_CLIENT_PROFILE.financialYear})
+                    </option>
+                  ) : (
+                    clients
+                      .filter((c) => !c.archived || c.id === activeClientId)
+                      .map((c) => (
+                        <option key={c.id} value={c.id} className="bg-[var(--bg-card)] text-[var(--text-main)]">
+                          {c.name} ({c.financialYear})
+                        </option>
+                      ))
+                  )}
                 </select>
               </div>
             </div>
@@ -8229,14 +8284,50 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               }
               showToast('API key revoked.');
             }}
-            onDeleteAllUserData={async () => {
-              setSavedBills([]);
-              setSavedDocuments([]);
-              if (currentUser) {
-                await deleteEntireUserAccountDataFromFirestore(currentUser.uid);
-              }
-              localStorage.removeItem('ledgersutra_bills_v4');
-              showToast('All your workspace bills, clients, and documents have been permanently deleted.');
+            onDeleteAllUserData={async (): Promise<AccountDataDeletionResult> => {
+              const knownClientIds = Array.from(
+                new Set([activeClientId, ...clients.map((c) => c.id)])
+              );
+              const result = await runCompleteAccountDataDeletion({
+                isSignedIn: Boolean(currentUser),
+                deleteFirestoreData: currentUser
+                  ? () => deleteEntireUserAccountDataFromFirestore(currentUser.uid, knownClientIds)
+                  : undefined,
+                storage: typeof window !== 'undefined' ? window.localStorage : null,
+                clearGuestServerStore: !currentUser
+                  ? async () => {
+                      await fetch('/api/nosql/store', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          bills: [],
+                          documents: [],
+                          selectedColumns: selectedColumnKeys,
+                        }),
+                      });
+                    }
+                  : undefined,
+                onClearMemoryState: () => {
+                  suppressPostDeletionResyncRef.current = true;
+                  setSavedBills([]);
+                  setSavedDocuments([]);
+                  setClients([]);
+                  setActiveClientId(DEFAULT_CLIENT_ID);
+                  setTeamMembers([]);
+                  setApiKeys([]);
+                  setTallySettings(DEFAULT_TALLY_SETTINGS);
+                  setBatchQueue([]);
+                  setRecentlyAddedBillIds([]);
+                  setSearchQuery('');
+                  setDateFilter('');
+                  setReviewQueueFilter('ALL');
+                  setGstVerifyResult(null);
+                  setIsTallyModalOpen(false);
+                  resetActiveScannerDraft();
+                },
+              });
+              showToast(formatAccountDeletionSummary(result, Boolean(currentUser)));
+              return result;
             }}
             showToast={showToast}
           />
