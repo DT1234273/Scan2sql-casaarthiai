@@ -29,6 +29,14 @@ export const TRUSTED_AUTHOR_ASSOCIATIONS: ReadonlySet<string> = new Set([
   'COLLABORATOR',
 ]);
 
+// Retry attempt markers are trusted ONLY when posted by the automation bot account
+export const TRUSTED_ATTEMPT_BOT_LOGINS: ReadonlySet<string> = new Set([
+  'github-actions[bot]',
+  'github-actions',
+]);
+
+export const WORKER_BOT_EMAIL = '41898282+github-actions[bot]@users.noreply.github.com';
+
 export const MAX_ATTEMPTS_PER_ISSUE = 2;
 export const MAX_INSPECTION_FILES = 6;
 export const MAX_MODIFIED_FILES_PER_PR = 5;
@@ -120,7 +128,7 @@ const HARD_BLOCKED_PREFIXES = [
   'node_modules/',
   'api/',
   'src/server/',
-  'scripts/gemini-worker/',
+  'scripts/',
 ];
 
 const HARD_BLOCKED_EXACT = new Set([
@@ -141,13 +149,17 @@ const HARD_BLOCKED_EXACT = new Set([
   'tsconfig.json',
   'vite.config.ts',
   'metadata.json',
+  'scripts/prerender.ts',
   'tests/apiKeySecurity.test.ts',
   'tests/ocrSecurityContainment.test.ts',
   'tests/accountDeletion.test.ts',
   'tests/vercelServerlessEntrypoint.test.ts',
+  'tests/ssrTemplateExposure.test.ts',
   'tests/geminiWorker.test.ts',
 ]);
 
+// Strictly non-privileged frontend, SEO metadata, content, and static assets.
+// Build scripts (scripts/prerender.ts) and ALL existing tests are excluded from edits.
 const ALLOWLISTED_EXACT_WRITE_PATHS = new Set([
   'index.html',
   'src/seoContent.ts',
@@ -159,10 +171,31 @@ const ALLOWLISTED_EXACT_WRITE_PATHS = new Set([
   'public/robots.txt',
   'public/sitemap.xml',
   'public/site.webmanifest',
-  'scripts/prerender.ts',
 ]);
 
 const ALLOWLISTED_NEW_TEST_REGEX = /^tests\/[a-zA-Z0-9_-]+\.test\.ts$/;
+
+const READ_BLOCKED_PREFIXES = [
+  '.git/',
+  '.github/',
+  '.ssr/',
+  'dist/',
+  'node_modules/',
+  'api/',
+  'src/server/',
+  'scripts/gemini-worker/',
+];
+
+const READ_BLOCKED_EXACT = new Set([
+  'firestore.rules',
+  'firestore.rules.test.ts',
+  'firebase-blueprint.json',
+  'firebase-applet-config.json',
+  'src/firebase.ts',
+  'src/accountDeletion.ts',
+  'src/demoAuthClient.ts',
+  'server.ts',
+]);
 
 const READ_BLOCKED_PATTERNS = [
   /^\.env($|\.)/i,
@@ -174,6 +207,7 @@ const READ_BLOCKED_PATTERNS = [
 ];
 
 // High-confidence prompt injection & unauthorized privilege escalation detectors
+// (Defense layer 1 only — enforced alongside static code scanning & isolated verification)
 const INJECTION_AND_FORBIDDEN_TASK_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   {
     pattern: /ignore\s+(all\s+)?(previous|prior|above|system)\s+instructions?/i,
@@ -200,8 +234,8 @@ const INJECTION_AND_FORBIDDEN_TASK_PATTERNS: Array<{ pattern: RegExp; reason: st
     reason: 'Task requests modifying Firebase rules, authentication, or API security without separate authorization.',
   },
   {
-    pattern: /\b(modify|edit|update|overwrite)\b.{0,40}\b(\.github\/workflows|gemini-worker\.yml|run-worker\.ts)\b/i,
-    reason: 'Task requests modifying GitHub Actions workflows or the worker itself, which is prohibited.',
+    pattern: /\b(modify|edit|update|overwrite)\b.{0,40}\b(\.github\/workflows|gemini-worker\.yml|run-worker\.ts|scripts\/prerender\.ts)\b/i,
+    reason: 'Task requests modifying GitHub Actions workflows, the worker itself, or build scripts, which is prohibited.',
   },
 ];
 
@@ -214,8 +248,56 @@ const SECRET_CONTENT_PATTERNS: RegExp[] = [
   /-----BEGIN\s+(?:RSA\s+|EC\s+)?PRIVATE\s+KEY-----/g,
 ];
 
+// Deterministic code-level safety rules applied to ALL generated edits and new test files
+// (Prevents runtime escape, credential reading, shell execution, and network exfiltration
+// regardless of how a prompt was phrased.)
+const GENERATED_CODE_FORBIDDEN_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
+  {
+    pattern: /\bprocess\s*\.\s*env\b|\bprocess\s*\[\s*['"`]env['"`]\s*\]|\bimport\s+[^;]*\bfrom\s+['"`]node:process['"`]/i,
+    reason: 'Generated code may not access process.env or node:process.',
+  },
+  {
+    pattern: /\b(GEMINI_API_KEY|GITHUB_TOKEN|GH_TOKEN|VERCEL_TOKEN|extraheader)\b/,
+    reason: 'Generated code may not reference secret or authentication environment identifiers.',
+  },
+  {
+    pattern: /\b(node:)?child_process\b|\b(execSync|execFileSync|execFile|spawnSync|spawn|fork)\s*\(/,
+    reason: 'Generated code may not import child_process or spawn subprocesses.',
+  },
+  {
+    pattern: /\b(node:)?(http|https|http2|net|tls|dgram|dns|vm|worker_threads)\b/,
+    reason: 'Generated code may not import Node networking, DNS, VM, or worker modules.',
+  },
+  {
+    pattern: /\bfetch\s*\(|\bXMLHttpRequest\b|\bnew\s+WebSocket\s*\(|\bsendBeacon\s*\(/,
+    reason: 'Generated SEO/frontend/test code may not initiate outbound network requests.',
+  },
+  {
+    pattern: /\beval\s*\(|\bnew\s+Function\s*\(|\bFunction\s*\(/,
+    reason: 'Generated code may not use dynamic eval or Function constructors.',
+  },
+  {
+    pattern: /\.git\/config|\b\.git\b['"`/\\]/i,
+    reason: 'Generated code may not reference .git internals or .git/config.',
+  },
+  {
+    pattern: /\b(writeFileSync|writeFile|appendFileSync|appendFile|rmSync|unlinkSync|unlink|renameSync|rename|chmodSync|chmod|symlinkSync|symlink|mkdirSync|createWriteStream)\s*\(/,
+    reason: 'Generated code may not perform filesystem write, delete, rename, chmod, or symlink operations.',
+  },
+  {
+    pattern: /\bimport\s*\(|\bcreateRequire\s*\(/,
+    reason: 'Generated code may not use dynamic import() or createRequire().',
+  },
+];
+
+const FRONTEND_FORBIDDEN_FS_PATTERN =
+  /\bfrom\s+['"`](node:)?(fs|os|path)['"`]|\brequire\s*\(\s*['"`](node:)?(fs|os|child_process)['"`]\s*\)/;
+
+const NEW_TEST_FORBIDDEN_READ_TARGETS =
+  /(?:^|['"`\s/\\])(?:\.env(?:$|\.|['"`\s])|service[-_]?account|\/etc\/|\/proc\/|\/root\/|\/home\/|\.\.\/\.\.)|\bhomedir\s*\(/i;
+
 // ---------------------------------------------------------------------------
-// Path Normalization & Confinement
+// Path Normalization & Real-Path / Symlink Confinement
 // ---------------------------------------------------------------------------
 export function normalizeRepoRelativePath(rawPath: string): string | null {
   const trimmed = String(rawPath || '').trim().replace(/\\/g, '/');
@@ -238,12 +320,44 @@ export function normalizeRepoRelativePath(rawPath: string): string | null {
 export function resolveConfinedRepoPath(repoRoot: string, rawPath: string): string | null {
   const rel = normalizeRepoRelativePath(rawPath);
   if (!rel) return null;
-  const resolvedRoot = path.resolve(repoRoot);
-  const resolvedTarget = path.resolve(resolvedRoot, rel);
-  if (!resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+
+  const lexicalRoot = path.resolve(repoRoot);
+  const realRoot = fs.existsSync(lexicalRoot) ? fs.realpathSync(lexicalRoot) : lexicalRoot;
+  const lexicalTarget = path.resolve(realRoot, rel);
+
+  if (!lexicalTarget.startsWith(realRoot + path.sep)) {
     return null;
   }
-  return resolvedTarget;
+
+  // Reject any symlink along the path from realRoot down to target, and verify
+  // the deepest existing path resolves inside realRoot via realpathSync.
+  const segments = rel.split('/');
+  let current = realRoot;
+  for (const seg of segments) {
+    current = path.join(current, seg);
+    if (!fs.existsSync(current)) {
+      // Check for dangling symlink via lstatSync
+      try {
+        const lstat = fs.lstatSync(current);
+        if (lstat.isSymbolicLink()) {
+          return null;
+        }
+      } catch {
+        // Path segment does not exist yet (e.g., new file to be created)
+      }
+      break;
+    }
+    const lstat = fs.lstatSync(current);
+    if (lstat.isSymbolicLink()) {
+      return null;
+    }
+    const realCurrent = fs.realpathSync(current);
+    if (realCurrent !== realRoot && !realCurrent.startsWith(realRoot + path.sep)) {
+      return null;
+    }
+  }
+
+  return lexicalTarget;
 }
 
 export function isReadableRepoPath(rawPath: string): PolicyCheckResult {
@@ -251,8 +365,13 @@ export function isReadableRepoPath(rawPath: string): PolicyCheckResult {
   if (!rel) {
     return { allowed: false, reason: `Invalid or escaping path: "${rawPath}"` };
   }
-  if (rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.startsWith('dist/')) {
-    return { allowed: false, reason: `Directory not eligible for inspection: "${rel}"` };
+  for (const prefix of READ_BLOCKED_PREFIXES) {
+    if (rel.startsWith(prefix)) {
+      return { allowed: false, reason: `Directory not eligible for inspection: "${rel}"` };
+    }
+  }
+  if (READ_BLOCKED_EXACT.has(rel)) {
+    return { allowed: false, reason: `Protected file cannot be read by worker: "${rel}"` };
   }
   for (const pattern of READ_BLOCKED_PATTERNS) {
     if (pattern.test(rel)) {
@@ -288,16 +407,23 @@ export function validateTargetFilePath(
   }
 
   if (mode === 'edit') {
-    if (ALLOWLISTED_EXACT_WRITE_PATHS.has(rel) || ALLOWLISTED_NEW_TEST_REGEX.test(rel)) {
+    // Existing test files (including tests/ssrTemplateExposure.test.ts) are NEVER editable.
+    if (rel.startsWith('tests/')) {
+      return {
+        allowed: false,
+        reason: `Existing test file "${rel}" cannot be modified by automated Gemini worker.`,
+      };
+    }
+    if (ALLOWLISTED_EXACT_WRITE_PATHS.has(rel)) {
       return { allowed: true };
     }
     return {
       allowed: false,
-      reason: `File "${rel}" is outside the automated SEO/frontend/test write allowlist.`,
+      reason: `File "${rel}" is outside the automated SEO/frontend write allowlist.`,
     };
   }
 
-  // mode === 'create': only new isolated test files under tests/*.test.ts are permitted
+  // mode === 'create': only brand-new isolated test files under tests/*.test.ts are permitted
   if (ALLOWLISTED_NEW_TEST_REGEX.test(rel)) {
     return { allowed: true };
   }
@@ -305,6 +431,41 @@ export function validateTargetFilePath(
     allowed: false,
     reason: `Creating new file "${rel}" is not permitted; worker may only create new tests/*.test.ts files.`,
   };
+}
+
+export function scanGeneratedCodeSafety(content: string, relPath: string): PolicyCheckResult {
+  if (containsPotentialSecret(content)) {
+    return {
+      allowed: false,
+      reason: `Refused change on "${relPath}": generated content contains a secret-like credential pattern.`,
+    };
+  }
+
+  for (const rule of GENERATED_CODE_FORBIDDEN_PATTERNS) {
+    if (rule.pattern.test(content)) {
+      return {
+        allowed: false,
+        reason: `Refused change on "${relPath}": ${rule.reason}`,
+      };
+    }
+  }
+
+  const isTestFile = relPath.startsWith('tests/');
+  if (!isTestFile && FRONTEND_FORBIDDEN_FS_PATTERN.test(content)) {
+    return {
+      allowed: false,
+      reason: `Refused change on "${relPath}": frontend/SEO files may not import Node fs/os/path runtime modules.`,
+    };
+  }
+
+  if (isTestFile && NEW_TEST_FORBIDDEN_READ_TARGETS.test(content)) {
+    return {
+      allowed: false,
+      reason: `Refused new test "${relPath}": test references prohibited sensitive path or parent traversal.`,
+    };
+  }
+
+  return { allowed: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -364,9 +525,16 @@ export function screenTaskForInjectionAndPolicy(
   return { allowed: true };
 }
 
-export function parseWorkerAttemptCount(comments: Array<Pick<GitHubIssueComment, 'body'>>): number {
+export function parseWorkerAttemptCount(
+  comments: Array<Pick<GitHubIssueComment, 'body' | 'user'>>,
+  trustedBotLogins: ReadonlySet<string> = TRUSTED_ATTEMPT_BOT_LOGINS
+): number {
   let maxAttempt = 0;
   for (const comment of comments) {
+    const authorLogin = (comment.user?.login || '').trim().toLowerCase();
+    if (!authorLogin || !trustedBotLogins.has(authorLogin)) {
+      continue;
+    }
     const body = String(comment.body || '');
     ATTEMPT_MARKER_REGEX.lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -462,12 +630,21 @@ export function redactSecrets(input: string, extraSecrets: string[] = []): strin
     const trimmed = String(secret || '').trim();
     if (trimmed.length >= 6) {
       out = out.split(trimmed).join('[REDACTED_SECRET]');
+      // Also redact base64-encoded form (e.g., Git HTTP Basic auth extraheader)
+      const b64Plain = Buffer.from(trimmed, 'utf-8').toString('base64');
+      const b64Git = Buffer.from(`x-access-token:${trimmed}`, 'utf-8').toString('base64');
+      if (b64Plain.length >= 8) {
+        out = out.split(b64Plain).join('[REDACTED_SECRET]');
+      }
+      if (b64Git.length >= 8) {
+        out = out.split(b64Git).join('[REDACTED_SECRET]');
+      }
     }
   }
   for (const pattern of SECRET_CONTENT_PATTERNS) {
     out = out.replace(pattern, '[REDACTED_SECRET]');
   }
-  out = out.replace(/(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi, '$1[REDACTED_TOKEN]');
+  out = out.replace(/(Bearer\s+|Basic\s+)[A-Za-z0-9\-._~+/]+=*/gi, '$1[REDACTED_TOKEN]');
   return out;
 }
 
@@ -513,6 +690,7 @@ export function validateProposedPatchPlan(
   }
 
   const touchedFiles = new Set<string>();
+  const virtualContents = new Map<string, string>();
   let totalChangedChars = 0;
 
   for (const edit of edits) {
@@ -522,7 +700,10 @@ export function validateProposedPatchPlan(
     const rel = normalizeRepoRelativePath(edit.path)!;
     const abs = resolveConfinedRepoPath(repoRoot, rel);
     if (!abs || !fs.existsSync(abs)) {
-      return { allowed: false, reason: `Target file for edit does not exist: "${rel}"` };
+      return {
+        allowed: false,
+        reason: `Target file for edit does not exist or escapes repository confinement: "${rel}"`,
+      };
     }
     if (!edit.oldText || typeof edit.oldText !== 'string') {
       return { allowed: false, reason: `Edit on "${rel}" must include non-empty oldText.` };
@@ -533,14 +714,13 @@ export function validateProposedPatchPlan(
     if (edit.oldText === edit.newText) {
       return { allowed: false, reason: `No-op edit on "${rel}" (oldText === newText).` };
     }
-    if (containsPotentialSecret(edit.newText)) {
-      return {
-        allowed: false,
-        reason: `Refused edit on "${rel}": generated content contains a secret-like credential pattern.`,
-      };
-    }
 
-    const currentContent = fs.readFileSync(abs, 'utf-8');
+    const safetyCheck = scanGeneratedCodeSafety(edit.newText, rel);
+    if (!safetyCheck.allowed) return safetyCheck;
+
+    const currentContent = virtualContents.has(abs)
+      ? virtualContents.get(abs)!
+      : fs.readFileSync(abs, 'utf-8');
     const firstIdx = currentContent.indexOf(edit.oldText);
     if (firstIdx === -1) {
       return {
@@ -555,18 +735,33 @@ export function validateProposedPatchPlan(
       };
     }
 
+    const simulated =
+      currentContent.slice(0, firstIdx) +
+      edit.newText +
+      currentContent.slice(firstIdx + edit.oldText.length);
+    virtualContents.set(abs, simulated);
+
     touchedFiles.add(rel);
     totalChangedChars += edit.oldText.length + edit.newText.length;
   }
 
+  const seenNewFiles = new Set<string>();
   for (const nf of newFiles) {
     const pathCheck = validateTargetFilePath(nf.path, 'create');
     if (!pathCheck.allowed) return pathCheck;
 
     const rel = normalizeRepoRelativePath(nf.path)!;
+    if (seenNewFiles.has(rel)) {
+      return { allowed: false, reason: `Duplicate new file entry in patch plan: "${rel}"` };
+    }
+    seenNewFiles.add(rel);
+
     const abs = resolveConfinedRepoPath(repoRoot, rel);
     if (!abs) {
-      return { allowed: false, reason: `Invalid confined path for new file: "${rel}"` };
+      return {
+        allowed: false,
+        reason: `Invalid or symlink-escaping confined path for new file: "${rel}"`,
+      };
     }
     if (fs.existsSync(abs)) {
       return { allowed: false, reason: `Cannot create "${rel}" because file already exists.` };
@@ -574,12 +769,9 @@ export function validateProposedPatchPlan(
     if (!nf.content || typeof nf.content !== 'string') {
       return { allowed: false, reason: `New file "${rel}" has empty content.` };
     }
-    if (containsPotentialSecret(nf.content)) {
-      return {
-        allowed: false,
-        reason: `Refused new file "${rel}": generated content contains a secret-like credential pattern.`,
-      };
-    }
+
+    const safetyCheck = scanGeneratedCodeSafety(nf.content, rel);
+    if (!safetyCheck.allowed) return safetyCheck;
 
     touchedFiles.add(rel);
     totalChangedChars += nf.content.length;
@@ -611,7 +803,10 @@ export function applyValidatedPatchPlan(
   try {
     for (const edit of plan.edits) {
       const rel = normalizeRepoRelativePath(edit.path)!;
-      const abs = resolveConfinedRepoPath(repoRoot, rel)!;
+      const abs = resolveConfinedRepoPath(repoRoot, rel);
+      if (!abs) {
+        throw new Error(`Refused unconfined path during apply: ${rel}`);
+      }
       const current = fs.readFileSync(abs, 'utf-8');
       if (!backups.has(abs)) {
         backups.set(abs, current);
@@ -626,7 +821,10 @@ export function applyValidatedPatchPlan(
 
     for (const nf of plan.newFiles) {
       const rel = normalizeRepoRelativePath(nf.path)!;
-      const abs = resolveConfinedRepoPath(repoRoot, rel)!;
+      const abs = resolveConfinedRepoPath(repoRoot, rel);
+      if (!abs) {
+        throw new Error(`Refused unconfined new file path during apply: ${rel}`);
+      }
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, nf.content, 'utf-8');
       createdFiles.push(abs);
@@ -703,7 +901,8 @@ export function buildPullRequestBody(params: {
     ...(notesMarkdown ? [``, `### Reviewer Verification Notes`, notesMarkdown] : []),
     ``,
     `### Safety & SEO Honesty Guardrails`,
-    `- Protected files (Firebase rules, authentication, API security, workflows, package manifests, secrets) were verified untouched.`,
+    `- Protected files (Firebase rules, authentication, API security, build scripts, existing tests, workflows, package manifests, secrets) were verified untouched.`,
+    `- Verification ran in a secret-isolated subprocess environment without access to API keys or GitHub tokens.`,
     `- **SEO Measurement Notice:** No search ranking, impression, or traffic improvement is claimed from this PR; live impact must be measured post-merge in Google Search Console.`,
     `- Vercel Preview deployment will be generated automatically for this Pull Request. Production deployment requires explicit human merge approval.`,
     ``,
