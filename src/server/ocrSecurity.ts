@@ -3,7 +3,7 @@ import type {
   ApiSecurityResponse,
   FirebaseIdTokenVerifier,
   GenericHttpRequest,
-} from './apiSecurity';
+} from './apiSecurity.js';
 
 // ---------------------------------------------------------------------------
 // Constants & Bounded Limits

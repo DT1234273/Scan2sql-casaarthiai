@@ -12,7 +12,7 @@ import {
   validateAndReserveExtractDocument,
   type ApiSecurityResponse,
   type ApiSecurityRuntimeConfig,
-} from '../src/server/apiSecurity';
+} from '../src/server/apiSecurity.js';
 
 const API_MAX_PAYLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 const API_RATE_LIMIT_WINDOW_MS = 60 * 1000;

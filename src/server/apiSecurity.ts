@@ -5,9 +5,9 @@ import {
   authorizeExtractDocumentRequest,
   type ExtractAuthorizationResult,
   type OcrSecurityRuntimeOptions,
-} from './ocrSecurity';
+} from './ocrSecurity.js';
 
-export * from './ocrSecurity';
+export * from './ocrSecurity.js';
 
 export interface VerifiedFirebaseToken {
   uid: string;
