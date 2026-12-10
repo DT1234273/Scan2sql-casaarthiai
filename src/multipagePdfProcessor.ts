@@ -172,14 +172,46 @@ export function isOcrTextReadable(rawText: string): boolean {
   return meaningfulChars >= 6;
 }
 
+const NON_TRANSIENT_OCR_REASONS = new Set([
+  'DEMO_QUOTA_EXCEEDED',
+  'DEMO_CLOUD_UNAVAILABLE',
+  'DEMO_AUTH_REQUIRED',
+  'DEMO_VERIFICATION_FAILED',
+  'DEMO_PAYLOAD_TOO_LARGE',
+  'DEMO_IMAGE_LIMIT_EXCEEDED',
+  'AUTHENTICATION_REQUIRED',
+  'INVALID_AUTH_TOKEN',
+  'AUTH_TOKEN_UNAVAILABLE',
+  'USER_RATE_LIMIT_EXCEEDED',
+  'CONCURRENCY_LIMIT_EXCEEDED',
+  'PAYLOAD_TOO_LARGE',
+  'IMAGE_LIMIT_EXCEEDED',
+  'INVALID_PAYLOAD',
+  'UNSUPPORTED_MEDIA_TYPE',
+  'EMPTY_DOCUMENT',
+  'MISSING_API_KEY',
+]);
+
+const DOCUMENT_WIDE_LOCAL_FALLBACK_REASONS = new Set([
+  'DEMO_QUOTA_EXCEEDED',
+  'DEMO_CLOUD_UNAVAILABLE',
+  'DEMO_AUTH_REQUIRED',
+  'AUTHENTICATION_REQUIRED',
+  'AUTH_TOKEN_UNAVAILABLE',
+]);
+
 /**
  * Determines whether a cloud OCR failure is transient (eligible for 1 page-level retry)
- * vs. permanent (must NOT be retried).
+ * vs. permanent / quota-exhausted (must NOT be retried).
  */
 export function isTransientPageOcrFailure(
   fallbackReason?: string,
   httpStatus?: number
 ): boolean {
+  const reason = String(fallbackReason || '').toUpperCase().trim();
+  if (reason && NON_TRANSIENT_OCR_REASONS.has(reason)) {
+    return false;
+  }
   if (typeof httpStatus === 'number') {
     if (httpStatus === 408 || httpStatus === 429 || httpStatus >= 500) {
       return true;
@@ -188,7 +220,6 @@ export function isTransientPageOcrFailure(
       return false;
     }
   }
-  const reason = String(fallbackReason || '').toUpperCase().trim();
   if (!reason) return false;
   if (
     reason === 'CLIENT_TIMEOUT' ||
@@ -511,6 +542,7 @@ export async function processMultipagePdfDocument(
   let activeRenderedImages = 0;
   let maxConcurrentRenderedImages = 0;
   let maxRequestPayloadBytes = 0;
+  let skipRemainingCloudReason: string | null = null;
   const perPageLatenciesMs: Record<number, number> = {};
   const orderedPages: ProcessedPageOutput[] = [];
   const notices: string[] = [];
@@ -625,26 +657,43 @@ export async function processMultipagePdfDocument(
       maxRequestPayloadBytes = Math.max(maxRequestPayloadBytes, reqPayloadBytes);
 
       // Step 5: Send individual page to Gemini Vision extraction endpoint (25s timeout)
-      pageState.attemptCount = 1;
-      emitMonotonicProgress(
-        pageNum,
-        pageBandMid,
-        `Page ${pageNum} of ${totalPages}: Running Cloud Vision OCR...`
-      );
+      // Skip further cloud calls on this document once quota is exceeded or cloud demo is disabled
+      let cloudRes: CloudPageExtractionResponse;
+      if (skipRemainingCloudReason) {
+        pageState.attemptCount = 0;
+        cloudRes = {
+          success: false,
+          fallbackReason: skipRemainingCloudReason,
+          requestPayloadBytes: reqPayloadBytes,
+        };
+      } else {
+        pageState.attemptCount = 1;
+        emitMonotonicProgress(
+          pageNum,
+          pageBandMid,
+          `Page ${pageNum} of ${totalPages}: Running Cloud Vision OCR...`
+        );
 
-      let cloudRes = await options.callCloudOcrForPage({
-        pageNumber: pageNum,
-        totalPages,
-        imageDataUrl: activeImageDataUrl,
-        embeddedText,
-        fileName: options.fileName,
-        timeoutMs: perPageTimeoutMs,
-        requestPayloadBytes: reqPayloadBytes,
-      });
+        cloudRes = await options.callCloudOcrForPage({
+          pageNumber: pageNum,
+          totalPages,
+          imageDataUrl: activeImageDataUrl,
+          embeddedText,
+          fileName: options.fileName,
+          timeoutMs: perPageTimeoutMs,
+          requestPayloadBytes: reqPayloadBytes,
+        });
+
+        const normalizedFailReason = String(cloudRes.fallbackReason || '').toUpperCase().trim();
+        if (!cloudRes.success && DOCUMENT_WIDE_LOCAL_FALLBACK_REASONS.has(normalizedFailReason)) {
+          skipRemainingCloudReason = normalizedFailReason;
+        }
+      }
 
       // Step 4: One retry only for transient page-level network, timeout, HTTP 429 or 5xx errors
       if (
         !cloudRes.success &&
+        !skipRemainingCloudReason &&
         isTransientPageOcrFailure(cloudRes.fallbackReason, cloudRes.httpStatus)
       ) {
         const transientReason = String(

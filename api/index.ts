@@ -3,8 +3,13 @@ import {
   authenticatePublicExtractRequest,
   authorizeBrowserExtractRequest,
   defaultApiSecurityConfig,
+  emitOcrSecurityTelemetry,
   handleApiKeyManagementRequest,
+  handleDemoTokenRequest,
   handleDisabledNoSqlStoreRequest,
+  OCR_CANDIDATE_MODELS,
+  OCR_MODEL_TIMEOUT_MS,
+  validateAndReserveExtractDocument,
   type ApiSecurityResponse,
   type ApiSecurityRuntimeConfig,
 } from '../src/server/apiSecurity';
@@ -349,33 +354,146 @@ export function createVercelApiHandler(
       return sendSecurityResponse(res, secRes);
     }
 
+    // 4b. Short-Lived Signed Guest Demo Authorization Issuer: POST /api/demo/token
+    if (pathname === '/api/demo/token') {
+      const secRes = await handleDemoTokenRequest(req, securityConfig.ocr);
+      return sendSecurityResponse(res, secRes);
+    }
+
     // 5. Internal Browser OCR Workflow: POST /api/extract-document
     if (pathname === '/api/extract-document' && method === 'POST') {
+      const startMs = Date.now();
       const browserAuth = await authorizeBrowserExtractRequest(req, securityConfig);
       if (!browserAuth.allowed) {
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.authMode,
+            httpStatus: browserAuth.response.status,
+            quotaOutcome: browserAuth.quotaOutcome,
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
         return sendSecurityResponse(res, browserAuth.response);
       }
 
-      const rawBodyBytes = Buffer.byteLength(JSON.stringify(req.body || {}), 'utf8');
-      if (rawBodyBytes > API_MAX_PAYLOAD_BYTES) {
-        return res.status(413).json({
-          success: false,
-          needsClientOcr: false,
-          fallbackReason: 'PAYLOAD_TOO_LARGE',
-          error: 'Request payload exceeds the 15 MB maximum size limit.',
-        });
+      // If Vercel passed raw string/Buffer body, check size BEFORE JSON.parse
+      if (typeof req.body === 'string' || Buffer.isBuffer(req.body)) {
+        const rawBytes = Buffer.isBuffer(req.body)
+          ? req.body.byteLength
+          : Buffer.byteLength(req.body, 'utf8');
+        if (rawBytes > browserAuth.maxPayloadBytes) {
+          const isGuest = browserAuth.mode === 'guest_demo';
+          emitOcrSecurityTelemetry(
+            {
+              endpoint: '/api/extract-document',
+              authMode: browserAuth.mode,
+              httpStatus: 413,
+              quotaOutcome: 'payload_rejected',
+              durationMs: Date.now() - startMs,
+              anonId: browserAuth.anonId,
+            },
+            securityConfig.ocr
+          );
+          return sendSecurityResponse(res, {
+            status: 413,
+            headers: { 'Cache-Control': 'no-store' },
+            body: isGuest
+              ? {
+                  success: false,
+                  needsClientOcr: true,
+                  fallbackReason: 'DEMO_PAYLOAD_TOO_LARGE',
+                  error: {
+                    code: 'GUEST_PAYLOAD_TOO_LARGE',
+                    message:
+                      'Guest demo requests are limited to 4 MB. Sign in for up to 15 MB or use local OCR.',
+                  },
+                }
+              : {
+                  success: false,
+                  needsClientOcr: false,
+                  fallbackReason: 'PAYLOAD_TOO_LARGE',
+                  error: {
+                    code: 'PAYLOAD_TOO_LARGE',
+                    message: 'Request payload exceeds the 15 MB maximum size limit.',
+                  },
+                },
+          });
+        }
+        try {
+          req = {
+            ...req,
+            body: JSON.parse(
+              Buffer.isBuffer(req.body) ? req.body.toString('utf8') : req.body
+            ),
+          };
+        } catch {
+          emitOcrSecurityTelemetry(
+            {
+              endpoint: '/api/extract-document',
+              authMode: browserAuth.mode,
+              httpStatus: 400,
+              quotaOutcome: 'payload_rejected',
+              durationMs: Date.now() - startMs,
+              anonId: browserAuth.anonId,
+            },
+            securityConfig.ocr
+          );
+          return sendSecurityResponse(res, {
+            status: 400,
+            headers: { 'Cache-Control': 'no-store' },
+            body: {
+              success: false,
+              needsClientOcr: browserAuth.mode === 'guest_demo',
+              fallbackReason: 'INVALID_PAYLOAD',
+              error: { code: 'INVALID_JSON', message: 'Malformed JSON request body.' },
+            },
+          });
+        }
       }
 
-      const { images, embeddedText, fileName } = (req.body || {}) as {
-        images?: Array<{ mimeType: string; data: string }>;
-        embeddedText?: string;
-        fileName?: string;
-      };
+      const reservation = await validateAndReserveExtractDocument(
+        req,
+        browserAuth,
+        securityConfig.ocr
+      );
+      if (!reservation.allowed) {
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.mode,
+            httpStatus: reservation.response.status,
+            quotaOutcome: reservation.quotaOutcome,
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
+        return sendSecurityResponse(res, reservation.response);
+      }
 
-      const trimmedEmbedded = embeddedText ? embeddedText.trim().slice(0, 18000) : '';
+      if (typeof res.setHeader === 'function') {
+        for (const [k, v] of Object.entries(reservation.headers)) {
+          res.setHeader(k, v);
+        }
+      }
 
       try {
-        if (!process.env.GEMINI_API_KEY) {
+        const customInvoker = securityConfig.ocr?.ocrModelInvoker;
+        if (!customInvoker && !process.env.GEMINI_API_KEY) {
+          emitOcrSecurityTelemetry(
+            {
+              endpoint: '/api/extract-document',
+              authMode: browserAuth.mode,
+              httpStatus: 200,
+              quotaOutcome: 'model_fallback',
+              durationMs: Date.now() - startMs,
+              anonId: browserAuth.anonId,
+            },
+            securityConfig.ocr
+          );
           return res.status(200).json({
             success: false,
             needsClientOcr: true,
@@ -383,61 +501,78 @@ export function createVercelApiHandler(
           });
         }
 
-        const ai = new GoogleGenAI({
-          apiKey: process.env.GEMINI_API_KEY,
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build',
-            },
-          },
-        });
-
-        const parts: any[] = [];
-        if (Array.isArray(images) && images.length > 0) {
-          for (const img of images.slice(0, 10)) {
-            if (img?.data) {
-              const cleanBase64 = img.data.includes(',') ? img.data.split(',')[1] : img.data;
-              parts.push({
-                inlineData: {
-                  mimeType: img.mimeType || 'image/jpeg',
-                  data: cleanBase64,
+        const ai = customInvoker
+          ? null
+          : new GoogleGenAI({
+              apiKey: process.env.GEMINI_API_KEY,
+              httpOptions: {
+                headers: {
+                  'User-Agent': 'aistudio-build',
                 },
-              });
-            }
-          }
+              },
+            });
+
+        const parts: Array<Record<string, unknown>> = [];
+        for (const img of reservation.normalizedImages) {
+          const cleanBase64 = img.data.includes(',') ? img.data.split(',')[1] : img.data;
+          parts.push({
+            inlineData: {
+              mimeType: img.mimeType || 'image/jpeg',
+              data: cleanBase64,
+            },
+          });
         }
 
-        parts.push({ text: buildExtractionPrompt(fileName || 'Document', trimmedEmbedded) });
+        parts.push({
+          text: buildExtractionPrompt(
+            reservation.fileName || 'Document',
+            reservation.trimmedEmbeddedText
+          ),
+        });
 
-        const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-        let lastFallbackReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' = 'AI_REQUEST_FAILED';
+        let lastFallbackReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' =
+          'AI_REQUEST_FAILED';
 
-        for (const modelName of candidateModels) {
+        for (const modelName of OCR_CANDIDATE_MODELS) {
+          let timerId: ReturnType<typeof setTimeout> | undefined;
           try {
-            const timeoutPromise = new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('AI_TIMEOUT')), 11000)
-            );
-            const response = await Promise.race([
-              ai.models.generateContent({
-                model: modelName,
-                contents: { parts },
-                config: {
-                  responseMimeType: 'application/json',
-                },
-              }),
-              timeoutPromise,
-            ]);
+            const timeoutPromise = new Promise<never>((_, reject) => {
+              timerId = setTimeout(() => reject(new Error('AI_TIMEOUT')), OCR_MODEL_TIMEOUT_MS);
+            });
+            const modelPromise = customInvoker
+              ? customInvoker({ model: modelName, parts, timeoutMs: OCR_MODEL_TIMEOUT_MS })
+              : ai!.models.generateContent({
+                  model: modelName,
+                  contents: { parts },
+                  config: {
+                    responseMimeType: 'application/json',
+                  },
+                });
+            const response = await Promise.race([modelPromise, timeoutPromise]);
+            if (timerId) clearTimeout(timerId);
 
             const parsedRaw = safeParseJson(response.text ?? '');
             if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
               const parsed = normalizeConfidenceFields(parsedRaw);
-              if (!parsed.exactRawText && trimmedEmbedded) {
-                parsed.exactRawText = trimmedEmbedded;
+              if (!parsed.exactRawText && reservation.trimmedEmbeddedText) {
+                parsed.exactRawText = reservation.trimmedEmbeddedText;
               }
+              emitOcrSecurityTelemetry(
+                {
+                  endpoint: '/api/extract-document',
+                  authMode: browserAuth.mode,
+                  httpStatus: 200,
+                  quotaOutcome: 'allowed',
+                  durationMs: Date.now() - startMs,
+                  anonId: browserAuth.anonId,
+                },
+                securityConfig.ocr
+              );
               return res.status(200).json({ success: true, data: parsed });
             }
             lastFallbackReason = 'AI_PARSE_ERROR';
           } catch (err: unknown) {
+            if (timerId) clearTimeout(timerId);
             if (err instanceof Error && err.message === 'AI_TIMEOUT') {
               lastFallbackReason = 'AI_TIMEOUT';
             } else {
@@ -446,17 +581,41 @@ export function createVercelApiHandler(
           }
         }
 
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.mode,
+            httpStatus: 200,
+            quotaOutcome: 'model_fallback',
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
         return res.status(200).json({
           success: false,
           needsClientOcr: true,
           fallbackReason: lastFallbackReason,
         });
       } catch {
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.mode,
+            httpStatus: 200,
+            quotaOutcome: 'model_fallback',
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
         return res.status(200).json({
           success: false,
           needsClientOcr: true,
           fallbackReason: 'AI_REQUEST_FAILED',
         });
+      } finally {
+        reservation.release();
       }
     }
 

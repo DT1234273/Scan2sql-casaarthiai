@@ -1,5 +1,10 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Tesseract from 'tesseract.js';
+import {
+  acquireGuestDemoToken,
+  GUEST_DEMO_MAX_PAYLOAD_BYTES,
+  parseExtractDocumentErrorBody,
+} from './demoAuthClient';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import * as XLSX from 'xlsx';
@@ -1690,17 +1695,46 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     try {
       const requestHeaders: Record<string, string> = {
         'Content-Type': 'application/json',
-        'X-CA-Saarthi-Client': 'web-workspace',
       };
       if (auth.currentUser) {
+        let idToken = '';
         try {
-          const idToken = await auth.currentUser.getIdToken();
-          if (idToken) {
-            requestHeaders['Authorization'] = `Bearer ${idToken}`;
-          }
+          idToken = await auth.currentUser.getIdToken();
         } catch {
-          // Fall back to same-origin browser workspace header if token refresh fails
+          idToken = '';
         }
+        if (!idToken) {
+          clearTimeout(timeoutId);
+          return {
+            success: false,
+            fallbackReason: 'AUTH_TOKEN_UNAVAILABLE',
+            httpStatus: 401,
+            requestPayloadBytes: params.requestPayloadBytes,
+          };
+        }
+        requestHeaders['Authorization'] = `Bearer ${idToken}`;
+      } else {
+        // Guest workspace: enforce 4 MB guest limit up-front and acquire server-signed demo token
+        if (params.requestPayloadBytes > GUEST_DEMO_MAX_PAYLOAD_BYTES) {
+          clearTimeout(timeoutId);
+          return {
+            success: false,
+            fallbackReason: 'DEMO_PAYLOAD_TOO_LARGE',
+            httpStatus: 413,
+            requestPayloadBytes: params.requestPayloadBytes,
+          };
+        }
+        const demoTokenRes = await acquireGuestDemoToken(fetch, controller.signal);
+        if (!demoTokenRes.ok) {
+          clearTimeout(timeoutId);
+          return {
+            success: false,
+            fallbackReason: demoTokenRes.fallbackReason,
+            httpStatus: demoTokenRes.httpStatus,
+            requestPayloadBytes: params.requestPayloadBytes,
+          };
+        }
+        requestHeaders['X-CA-Saarthi-Demo-Token'] = demoTokenRes.token;
       }
 
       const apiRes = await fetch('/api/extract-document', {
@@ -1718,16 +1752,23 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       });
       clearTimeout(timeoutId);
 
+      let json: Record<string, unknown> = {};
+      try {
+        json = (await apiRes.json()) as Record<string, unknown>;
+      } catch {
+        json = {};
+      }
+
       if (!apiRes.ok) {
+        const parsedErr = parseExtractDocumentErrorBody(apiRes.status, json);
         return {
           success: false,
-          fallbackReason: `HTTP_${apiRes.status}`,
+          fallbackReason: parsedErr.fallbackReason,
           httpStatus: apiRes.status,
           requestPayloadBytes: params.requestPayloadBytes,
         };
       }
 
-      const json = await apiRes.json();
       if (json?.success && json.data) {
         return {
           success: true,
@@ -1737,9 +1778,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         };
       }
 
+      const parsedErr = parseExtractDocumentErrorBody(apiRes.status, json);
       return {
         success: false,
-        fallbackReason: String(json?.fallbackReason || 'AI_UNAVAILABLE'),
+        fallbackReason: parsedErr.fallbackReason || 'AI_UNAVAILABLE',
         httpStatus: apiRes.status,
         requestPayloadBytes: params.requestPayloadBytes,
       };

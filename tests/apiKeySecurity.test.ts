@@ -226,7 +226,7 @@ test('2. Unauthenticated POST /api/v1/extract is rejected (403) on both Express 
 // ---------------------------------------------------------------------------
 // 3. Browser OCR (/api/extract-document) works cleanly and stays separate from /api/v1/extract
 // ---------------------------------------------------------------------------
-test('3. Browser OCR (/api/extract-document) authorizes Firebase ID token & same-origin web clients while rejecting API keys & unauthenticated scripts', async () => {
+test('3. Browser OCR (/api/extract-document) authorizes Firebase ID token & server-issued demo token while rejecting spoofed headers, API keys & unauthenticated scripts', async () => {
   const savedGeminiKey = process.env.GEMINI_API_KEY;
   delete process.env.GEMINI_API_KEY; // Deterministic MISSING_API_KEY response proves auth passed without external network call
 
@@ -234,6 +234,9 @@ test('3. Browser OCR (/api/extract-document) authorizes Firebase ID token & same
     durableKeyStore: createUnavailableDurableApiKeyStore(),
     verifyIdToken: mockVerifyIdToken,
     firebaseProjectId: 'test-project',
+    ocr: {
+      suppressConsoleTelemetry: true,
+    },
   };
   const vercelHandler = createVercelApiHandler(config);
 
@@ -245,7 +248,6 @@ test('3. Browser OCR (/api/extract-document) authorizes Firebase ID token & same
         path: '/api/extract-document',
         headers: {
           Authorization: 'Bearer tok-user-a-verified',
-          'X-CA-Saarthi-Client': 'web-workspace',
         },
         body: { fileName: 'synth-page.jpg', embeddedText: 'Synthetic invoice text' },
       };
@@ -258,23 +260,28 @@ test('3. Browser OCR (/api/extract-document) authorizes Firebase ID token & same
       assert.equal(expSigned.body?.needsClientOcr, true);
       assert.equal(verSigned.body?.needsClientOcr, true);
 
-      // 3b. Same-origin guest workspace & homepage demo succeed
+      // 3b. Spoofed same-origin browser headers without Firebase or server-signed demo token are rejected (401)
       for (const clientType of ['web-workspace', 'web-demo']) {
-        const guestReq: HttpTestRequest = {
+        const spoofedReq: HttpTestRequest = {
           method: 'POST',
           path: '/api/extract-document',
           headers: {
             'X-CA-Saarthi-Client': clientType,
             'Sec-Fetch-Site': 'same-origin',
+            Origin: 'https://www.casaarthiai.in',
+            Referer: 'https://www.casaarthiai.in/app',
+            'X-Forwarded-Host': 'www.casaarthiai.in',
           },
           body: { fileName: 'synth-demo.jpg', embeddedText: 'Synthetic demo invoice' },
         };
-        const [expGuest, verGuest] = await Promise.all([
-          callExpress(guestReq),
-          callVercel(vercelHandler, guestReq),
+        const [expSpoofed, verSpoofed] = await Promise.all([
+          callExpress(spoofedReq),
+          callVercel(vercelHandler, spoofedReq),
         ]);
-        assert.equal(expGuest.status, 200, `Express must allow ${clientType}`);
-        assert.equal(verGuest.status, 200, `Vercel must allow ${clientType}`);
+        assert.equal(expSpoofed.status, 401, `Express must reject spoofed ${clientType}`);
+        assert.equal(verSpoofed.status, 401, `Vercel must reject spoofed ${clientType}`);
+        assert.equal(expSpoofed.body?.error?.code, 'AUTHENTICATION_REQUIRED');
+        assert.equal(verSpoofed.body?.error?.code, 'AUTHENTICATION_REQUIRED');
       }
 
       // 3c. Raw ls_live_ API key sent to /api/extract-document is rejected with 403
@@ -320,8 +327,8 @@ test('3. Browser OCR (/api/extract-document) authorizes Firebase ID token & same
       ]);
       assert.equal(expScript.status, 401);
       assert.equal(verScript.status, 401);
-      assert.equal(expScript.body?.error?.code, 'BROWSER_SESSION_REQUIRED');
-      assert.equal(verScript.body?.error?.code, 'BROWSER_SESSION_REQUIRED');
+      assert.equal(expScript.body?.error?.code, 'AUTHENTICATION_REQUIRED');
+      assert.equal(verScript.body?.error?.code, 'AUTHENTICATION_REQUIRED');
     });
   } finally {
     if (savedGeminiKey !== undefined) {

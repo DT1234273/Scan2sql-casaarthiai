@@ -1,4 +1,10 @@
 import React, { useMemo, useState } from 'react';
+import Tesseract from 'tesseract.js';
+import {
+  acquireGuestDemoToken,
+  GUEST_DEMO_MAX_PAYLOAD_BYTES,
+  parseExtractDocumentErrorBody,
+} from '../demoAuthClient';
 import {
   ScanLine,
   FileSpreadsheet,
@@ -1150,23 +1156,135 @@ export const LedgerSutraHomepageSections: React.FC<{
         reader.readAsDataURL(file);
       });
       const dataUrl = await base64Promise;
+
+      const runLocalDemoOcrFallback = async (reasonCode: string) => {
+        if (!file.type.startsWith('image/')) {
+          setCustomDemoError(
+            reasonCode === 'DEMO_QUOTA_EXCEEDED'
+              ? isHindi
+                ? 'आज की क्लाउड डेमो सीमा पूरी हो गई है। PDF के स्थानीय ब्राउज़र OCR के लिए ऊपर पूरा वर्कस्पेस स्कैनर उपयोग करें या Google से साइन इन करें।'
+                : 'Daily cloud demo quota reached. Open the full workspace above for local browser PDF OCR or sign in with Google.'
+              : isHindi
+              ? 'क्लाउड डेमो अभी अनुपलब्ध है। PDF के स्थानीय ब्राउज़र OCR के लिए ऊपर पूरा वर्कस्पेस स्कैनर उपयोग करें।'
+              : 'Cloud demo is temporarily unavailable. Open the full workspace above for local browser PDF OCR.'
+          );
+          return;
+        }
+        try {
+          const ocrResult = await Tesseract.recognize(dataUrl, 'eng');
+          const rawText = String(ocrResult?.data?.text || '').trim();
+          const gstinMatches =
+            rawText
+              .toUpperCase()
+              .match(/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b/g) || [];
+          const invMatch = rawText.match(
+            /(?:invoice\s*(?:no|number|#)|inv\s*no)[:\s#-]*([A-Z0-9/-]{3,25})/i
+          );
+          const dateMatch = rawText.match(/\b(\d{4}-\d{2}-\d{2}|\d{2}[/-]\d{2}[/-]\d{4})\b/);
+          const totalMatch = rawText.match(
+            /(?:grand\s*total|net\s*payable|total\s*amount|total)[:\s₹Rs.]*([0-9,]+\.?\d{0,2})/i
+          );
+          const parsedTotal = totalMatch ? Number(totalMatch[1].replace(/,/g, '')) || 0 : 0;
+          const firstLine =
+            rawText
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .find((l) => l.length >= 3) || file.name;
+
+          setCustomDemoResult({
+            invoiceNumber: invMatch?.[1] || 'LOCAL-OCR',
+            billDate: dateMatch?.[1] || new Date().toISOString().slice(0, 10),
+            dueDate: '—',
+            shopName: firstLine.slice(0, 80),
+            sellerGstin: gstinMatches[0] || '—',
+            supplierPan: gstinMatches[0] ? gstinMatches[0].slice(2, 12) : '—',
+            supplierState: '—',
+            buyerName: '—',
+            buyerGstin: gstinMatches[1] || '—',
+            placeOfSupply: '—',
+            irn: '—',
+            ewayBillNo: '—',
+            poNumber: '—',
+            paymentTerms: '—',
+            bankName: '—',
+            bankAccountNo: '—',
+            bankIfsc: '—',
+            currency: 'INR',
+            subtotal: parsedTotal,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            igstAmount: 0,
+            discountAmount: 0,
+            otherCharges: 0,
+            roundOff: 0,
+            grandTotal: parsedTotal,
+            items: [],
+          });
+          setCustomDemoError(
+            reasonCode === 'DEMO_QUOTA_EXCEEDED'
+              ? isHindi
+                ? 'क्लाउड डेमो कोटा पूरा हो गया था — आपका इनवॉइस बिना डेटा खोए स्थानीय ब्राउज़र OCR (Tesseract) से प्रोसेस किया गया है।'
+                : 'Cloud demo quota reached — processed locally in your browser via Tesseract OCR without losing your uploaded invoice.'
+              : isHindi
+              ? 'आपका इनवॉइस सीधे ब्राउज़र में स्थानीय Tesseract OCR से प्रोसेस किया गया है। पूर्ण AI निष्कर्षण के लिए Google से साइन इन करें।'
+              : 'Processed locally in your browser via Tesseract OCR. Sign in with Google for cloud multi-page extraction.'
+          );
+        } catch {
+          setCustomDemoError(
+            'Could not run local browser OCR on this image. Open the workspace above or try one of the 3 built-in samples.'
+          );
+        }
+      };
+
+      const payloadJson = JSON.stringify({
+        fileName: file.name,
+        images: [{ mimeType: file.type || 'image/jpeg', data: dataUrl }],
+      });
+      if (new Blob([payloadJson]).size > GUEST_DEMO_MAX_PAYLOAD_BYTES) {
+        await runLocalDemoOcrFallback('DEMO_PAYLOAD_TOO_LARGE');
+        return;
+      }
+
+      const tokenRes = await acquireGuestDemoToken(fetch);
+      if (!tokenRes.ok) {
+        if (tokenRes.fallbackReason === 'DEMO_QUOTA_EXCEEDED') {
+          setScansUsedToday(3);
+        }
+        await runLocalDemoOcrFallback(tokenRes.fallbackReason);
+        return;
+      }
+
       const res = await fetch('/api/extract-document', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-CA-Saarthi-Client': 'web-demo',
+          'X-CA-Saarthi-Demo-Token': tokenRes.token,
         },
-        body: JSON.stringify({
-          fileName: file.name,
-          images: [{ mimeType: file.type || 'image/jpeg', data: dataUrl }],
-        }),
+        body: payloadJson,
       });
-      const json = await res.json();
-      const nextCount = incrementBrowserDemoScans();
-      setScansUsedToday(nextCount);
 
-      if (json.success && json.data) {
-        const d = json.data;
+      let json: Record<string, unknown> = {};
+      try {
+        json = (await res.json()) as Record<string, unknown>;
+      } catch {
+        json = {};
+      }
+
+      if (!res.ok) {
+        const parsedErr = parseExtractDocumentErrorBody(res.status, json);
+        if (parsedErr.fallbackReason === 'DEMO_QUOTA_EXCEEDED') {
+          setScansUsedToday(3);
+        }
+        if (parsedErr.needsClientOcr) {
+          await runLocalDemoOcrFallback(parsedErr.fallbackReason);
+          return;
+        }
+      }
+
+      if (json.success && json.data && typeof json.data === 'object') {
+        const nextCount = incrementBrowserDemoScans();
+        setScansUsedToday(nextCount);
+        const d = json.data as Record<string, any>;
         setCustomDemoResult({
           invoiceNumber: d.invoiceNumber || 'INV-DEMO',
           billDate: d.billDate || new Date().toISOString().slice(0, 10),
@@ -1197,9 +1315,8 @@ export const LedgerSutraHomepageSections: React.FC<{
           items: Array.isArray(d.billItems) ? d.billItems : [],
         });
       } else {
-        setCustomDemoError(
-          'Uploaded file queued. Use the full workspace scanner above for multi-page PDF rendering and OCR fallback.'
-        );
+        const parsedErr = parseExtractDocumentErrorBody(res.status, json);
+        await runLocalDemoOcrFallback(parsedErr.fallbackReason);
       }
     } catch {
       setCustomDemoError('Could not process sample upload right now. Please try one of the 3 built-in samples.');

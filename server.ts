@@ -11,10 +11,16 @@ import {
   authenticatePublicExtractRequest,
   authorizeBrowserExtractRequest,
   defaultApiSecurityConfig,
+  emitOcrSecurityTelemetry,
   handleApiKeyManagementRequest,
+  handleDemoTokenRequest,
   handleDisabledNoSqlStoreRequest,
+  OCR_CANDIDATE_MODELS,
+  OCR_MODEL_TIMEOUT_MS,
+  validateAndReserveExtractDocument,
   type ApiSecurityResponse,
   type ApiSecurityRuntimeConfig,
+  type AuthorizedExtractContext,
 } from './src/server/apiSecurity';
 
 dotenv.config();
@@ -222,109 +228,266 @@ export function mountApiRoutes(
   app: express.Express,
   securityConfig: ApiSecurityRuntimeConfig = defaultApiSecurityConfig
 ): void {
-  // Raw body capture for multipart uploads on /api/v1/extract
-  app.use('/api/v1/extract', express.raw({ type: () => true, limit: '16mb' }));
+  const configuredTrustHops = Number(process.env.TRUST_PROXY_HOPS || '0');
+  if (Number.isInteger(configuredTrustHops) && configuredTrustHops > 0 && configuredTrustHops <= 5) {
+    app.set('trust proxy', configuredTrustHops);
+  } else if (process.env.K_SERVICE) {
+    app.set('trust proxy', 1);
+  } else {
+    app.set('trust proxy', false);
+  }
 
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+  const smallJsonParser = express.json({ limit: '256kb' });
+  const guestExtractJsonParser = express.json({ limit: '4mb' });
+  const authExtractJsonParser = express.json({ limit: '15mb' });
+  const publicExtractRawParser = express.raw({ type: () => true, limit: '16mb' });
+
+  // ---------------------------------------------------------------------------
+  // 0. Short-Lived Signed Guest Demo Authorization Issuer (POST /api/demo/token)
+  // ---------------------------------------------------------------------------
+  app.all('/api/demo/token', express.json({ limit: '16kb' }), async (req, res) => {
+    const secRes = await handleDemoTokenRequest(req, securityConfig.ocr);
+    sendSecurityResponse(res, secRes);
+  });
 
   // ---------------------------------------------------------------------------
   // 1. Multi-Page Vision OCR & Structured GST Bill Extractor (Browser Internal)
+  //    Pre-body auth + tier-bounded JSON parsing (4 MB guest / 15 MB auth)
   // ---------------------------------------------------------------------------
-  app.post('/api/extract-document', async (req, res) => {
-    const browserAuth = await authorizeBrowserExtractRequest(req, securityConfig);
-    if (!browserAuth.allowed) {
-      sendSecurityResponse(res, browserAuth.response);
-      return;
-    }
+  app.post(
+    '/api/extract-document',
+    async (req, res, next) => {
+      const startMs = Date.now();
+      (res.locals as Record<string, unknown>).ocrStartMs = startMs;
 
-    const rawBodyBytes = Buffer.byteLength(JSON.stringify(req.body || {}), 'utf8');
-    if (rawBodyBytes > API_MAX_PAYLOAD_BYTES) {
-      res.status(413).json({
-        success: false,
-        needsClientOcr: false,
-        fallbackReason: 'PAYLOAD_TOO_LARGE',
-        error: 'Request payload exceeds the 15 MB maximum size limit.',
-      });
-      return;
-    }
-
-    const { images, embeddedText, fileName } = (req.body || {}) as {
-      images?: Array<{ mimeType: string; data: string }>;
-      embeddedText?: string;
-      fileName?: string;
-    };
-
-    const trimmedEmbedded = embeddedText ? embeddedText.trim().slice(0, 18000) : '';
-
-    try {
-      if (!process.env.GEMINI_API_KEY) {
-        res.json({ success: false, needsClientOcr: true, fallbackReason: 'MISSING_API_KEY' });
+      const browserAuth = await authorizeBrowserExtractRequest(req, securityConfig);
+      if (!browserAuth.allowed) {
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.authMode,
+            httpStatus: browserAuth.response.status,
+            quotaOutcome: browserAuth.quotaOutcome,
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
+        sendSecurityResponse(res, browserAuth.response);
         return;
       }
 
-      const ai = getGeminiClient();
-      const parts: any[] = [];
+      (res.locals as Record<string, unknown>).ocrAuth = browserAuth;
+      const parser =
+        browserAuth.mode === 'guest_demo' ? guestExtractJsonParser : authExtractJsonParser;
 
-      // Support multi-page PDFs (bounded page-by-page up to 10 pages)
-      if (Array.isArray(images) && images.length > 0) {
-        for (const img of images.slice(0, 10)) {
-          if (img?.data) {
-            const cleanBase64 = img.data.includes(',') ? img.data.split(',')[1] : img.data;
-            parts.push({
-              inlineData: {
-                mimeType: img.mimeType || 'image/jpeg',
-                data: cleanBase64,
-              },
-            });
-          }
+      parser(req, res, (parseErr?: unknown) => {
+        if (!parseErr) {
+          next();
+          return;
         }
-      }
-
-      parts.push({ text: buildInvoiceExtractionPrompt(fileName || 'Document', trimmedEmbedded) });
-
-      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      let lastFallbackReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' = 'AI_REQUEST_FAILED';
-
-      for (const modelName of candidateModels) {
-        try {
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('AI_TIMEOUT')), 11000)
+        const errObj = parseErr as { type?: string; status?: number };
+        const isTooLarge = errObj?.type === 'entity.too.large' || errObj?.status === 413;
+        const status = isTooLarge ? 413 : 400;
+        const isGuest = browserAuth.mode === 'guest_demo';
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.mode,
+            httpStatus: status,
+            quotaOutcome: 'payload_rejected',
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        if (isTooLarge) {
+          res.status(413).json(
+            isGuest
+              ? {
+                  success: false,
+                  needsClientOcr: true,
+                  fallbackReason: 'DEMO_PAYLOAD_TOO_LARGE',
+                  error: {
+                    code: 'GUEST_PAYLOAD_TOO_LARGE',
+                    message:
+                      'Guest demo requests are limited to 4 MB. Sign in for up to 15 MB or use local OCR.',
+                  },
+                }
+              : {
+                  success: false,
+                  needsClientOcr: false,
+                  fallbackReason: 'PAYLOAD_TOO_LARGE',
+                  error: {
+                    code: 'PAYLOAD_TOO_LARGE',
+                    message: 'Request payload exceeds the 15 MB maximum size limit.',
+                  },
+                }
           );
-          const response = await Promise.race([
-            ai.models.generateContent({
-              model: modelName,
-              contents: { parts },
-              config: {
-                responseMimeType: 'application/json',
-              },
-            }),
-            timeoutPromise,
-          ]);
-
-          const parsed = normalizeGeminiExtractionConfidence(safeParseJson(response.text ?? ''));
-          if (parsed) {
-            if (!parsed.exactRawText && trimmedEmbedded) {
-              parsed.exactRawText = trimmedEmbedded;
-            }
-            res.json({ success: true, data: parsed });
-            return;
-          }
-          lastFallbackReason = 'AI_PARSE_ERROR';
-        } catch (err: unknown) {
-          if (err instanceof Error && err.message === 'AI_TIMEOUT') {
-            lastFallbackReason = 'AI_TIMEOUT';
-          } else {
-            lastFallbackReason = 'AI_REQUEST_FAILED';
-          }
+          return;
         }
+        res.status(400).json({
+          success: false,
+          needsClientOcr: isGuest,
+          fallbackReason: 'INVALID_PAYLOAD',
+          error: { code: 'INVALID_JSON', message: 'Malformed JSON request body.' },
+        });
+      });
+    },
+    async (req, res) => {
+      const startMs = Number((res.locals as Record<string, unknown>).ocrStartMs || Date.now());
+      const browserAuth = (res.locals as Record<string, unknown>).ocrAuth as AuthorizedExtractContext;
+
+      const reservation = await validateAndReserveExtractDocument(
+        req,
+        browserAuth,
+        securityConfig.ocr
+      );
+      if (!reservation.allowed) {
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.mode,
+            httpStatus: reservation.response.status,
+            quotaOutcome: reservation.quotaOutcome,
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
+        sendSecurityResponse(res, reservation.response);
+        return;
       }
 
-      res.json({ success: false, needsClientOcr: true, fallbackReason: lastFallbackReason });
-    } catch {
-      res.json({ success: false, needsClientOcr: true, fallbackReason: 'AI_REQUEST_FAILED' });
+      for (const [k, v] of Object.entries(reservation.headers)) {
+        res.setHeader(k, v);
+      }
+
+      try {
+        const customInvoker = securityConfig.ocr?.ocrModelInvoker;
+        if (!customInvoker && !process.env.GEMINI_API_KEY) {
+          emitOcrSecurityTelemetry(
+            {
+              endpoint: '/api/extract-document',
+              authMode: browserAuth.mode,
+              httpStatus: 200,
+              quotaOutcome: 'model_fallback',
+              durationMs: Date.now() - startMs,
+              anonId: browserAuth.anonId,
+            },
+            securityConfig.ocr
+          );
+          res.json({ success: false, needsClientOcr: true, fallbackReason: 'MISSING_API_KEY' });
+          return;
+        }
+
+        const ai = customInvoker ? null : getGeminiClient();
+        const parts: Array<Record<string, unknown>> = [];
+
+        for (const img of reservation.normalizedImages) {
+          const cleanBase64 = img.data.includes(',') ? img.data.split(',')[1] : img.data;
+          parts.push({
+            inlineData: {
+              mimeType: img.mimeType || 'image/jpeg',
+              data: cleanBase64,
+            },
+          });
+        }
+
+        parts.push({
+          text: buildInvoiceExtractionPrompt(
+            reservation.fileName || 'Document',
+            reservation.trimmedEmbeddedText
+          ),
+        });
+
+        let lastFallbackReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' =
+          'AI_REQUEST_FAILED';
+
+        for (const modelName of OCR_CANDIDATE_MODELS) {
+          let timerId: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const timeoutPromise = new Promise<never>((_, reject) => {
+              timerId = setTimeout(() => reject(new Error('AI_TIMEOUT')), OCR_MODEL_TIMEOUT_MS);
+            });
+            const modelPromise = customInvoker
+              ? customInvoker({ model: modelName, parts, timeoutMs: OCR_MODEL_TIMEOUT_MS })
+              : ai!.models.generateContent({
+                  model: modelName,
+                  contents: { parts },
+                  config: {
+                    responseMimeType: 'application/json',
+                  },
+                });
+            const response = await Promise.race([modelPromise, timeoutPromise]);
+            if (timerId) clearTimeout(timerId);
+
+            const parsed = normalizeGeminiExtractionConfidence(safeParseJson(response.text ?? ''));
+            if (parsed) {
+              if (!parsed.exactRawText && reservation.trimmedEmbeddedText) {
+                parsed.exactRawText = reservation.trimmedEmbeddedText;
+              }
+              emitOcrSecurityTelemetry(
+                {
+                  endpoint: '/api/extract-document',
+                  authMode: browserAuth.mode,
+                  httpStatus: 200,
+                  quotaOutcome: 'allowed',
+                  durationMs: Date.now() - startMs,
+                  anonId: browserAuth.anonId,
+                },
+                securityConfig.ocr
+              );
+              res.json({ success: true, data: parsed });
+              return;
+            }
+            lastFallbackReason = 'AI_PARSE_ERROR';
+          } catch (err: unknown) {
+            if (timerId) clearTimeout(timerId);
+            if (err instanceof Error && err.message === 'AI_TIMEOUT') {
+              lastFallbackReason = 'AI_TIMEOUT';
+            } else {
+              lastFallbackReason = 'AI_REQUEST_FAILED';
+            }
+          }
+        }
+
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.mode,
+            httpStatus: 200,
+            quotaOutcome: 'model_fallback',
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
+        res.json({ success: false, needsClientOcr: true, fallbackReason: lastFallbackReason });
+      } catch {
+        emitOcrSecurityTelemetry(
+          {
+            endpoint: '/api/extract-document',
+            authMode: browserAuth.mode,
+            httpStatus: 200,
+            quotaOutcome: 'model_fallback',
+            durationMs: Date.now() - startMs,
+            anonId: browserAuth.anonId,
+          },
+          securityConfig.ocr
+        );
+        res.json({ success: false, needsClientOcr: true, fallbackReason: 'AI_REQUEST_FAILED' });
+      } finally {
+        reservation.release();
+      }
     }
-  });
+  );
+
+  // Small bounded default parsers for remaining API endpoints (reduces pre-auth memory exposure)
+  app.use('/api/gstin', smallJsonParser);
+  app.use('/api/v1/keys', smallJsonParser);
+  app.use(express.urlencoded({ extended: true, limit: '256kb' }));
 
   // ---------------------------------------------------------------------------
   // 2. Direct & Pluggable GSTIN Verification Service (Works directly without .env)
@@ -490,13 +653,37 @@ export function mountApiRoutes(
     sendSecurityResponse(res, secRes);
   });
 
-  app.post('/api/v1/extract', async (req, res) => {
-    // 1. Authenticate API Key strictly against authoritative durable store (fail closed; no sandbox fallback)
-    const authOutcome = await authenticatePublicExtractRequest(req, securityConfig);
-    if (!authOutcome.authenticated) {
-      sendSecurityResponse(res, authOutcome.response);
-      return;
-    }
+  app.post(
+    '/api/v1/extract',
+    async (req, res, next) => {
+      // 1. Authenticate API Key strictly BEFORE buffering raw body (fail closed; no sandbox fallback)
+      const authOutcome = await authenticatePublicExtractRequest(req, securityConfig);
+      if (!authOutcome.authenticated) {
+        sendSecurityResponse(res, authOutcome.response);
+        return;
+      }
+      (res.locals as Record<string, unknown>).publicApiAuth = authOutcome;
+      publicExtractRawParser(req, res, (err?: unknown) => {
+        if (err) {
+          res.status(413).json({
+            success: false,
+            error: {
+              code: 'PAYLOAD_TOO_LARGE',
+              message: 'Uploaded file exceeds the 15 MB maximum size limit.',
+            },
+          });
+          return;
+        }
+        next();
+      });
+    },
+    async (req, res) => {
+      const authOutcome = (res.locals as Record<string, unknown>).publicApiAuth as {
+        authenticated: true;
+        keyHash: string;
+        ownerUid: string;
+        keyId: string;
+      };
 
     // 2. Enforce rate limiting
     const rateStatus = checkRateLimit(authOutcome.keyHash);

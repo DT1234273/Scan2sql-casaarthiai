@@ -1,6 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import {
+  authorizeExtractDocumentRequest,
+  type ExtractAuthorizationResult,
+  type OcrSecurityRuntimeOptions,
+} from './ocrSecurity';
+
+export * from './ocrSecurity';
 
 export interface VerifiedFirebaseToken {
   uid: string;
@@ -348,106 +355,33 @@ export interface ApiSecurityRuntimeConfig {
   durableKeyStore: DurableApiKeyStore;
   verifyIdToken?: FirebaseIdTokenVerifier;
   firebaseProjectId?: string;
+  ocr?: OcrSecurityRuntimeOptions;
 }
 
 /**
- * Authorizes POST /api/extract-document for the internal browser OCR workflow
- * (signed-in workspace scanner, guest workspace scanner, and homepage demo),
- * keeping it strictly separate from public REST API key authentication.
+ * Authorizes POST /api/extract-document strictly via either:
+ *  1) Verified Firebase ID token (Authorization: Bearer <idToken>), OR
+ *  2) Server-issued short-lived signed guest demo token (X-CA-Saarthi-Demo-Token)
+ *     when durable quota storage and signing infrastructure are configured.
+ *
+ * NEVER trusts Origin, Referer, Sec-Fetch-Site, X-Forwarded-Host, cookies,
+ * or X-CA-Saarthi-Client headers as authentication.
  */
 export async function authorizeBrowserExtractRequest(
-  req: GenericHttpRequest,
+  req: GenericHttpRequest & { socket?: { remoteAddress?: string }; ip?: string },
   config?: {
     verifyIdToken?: FirebaseIdTokenVerifier;
     firebaseProjectId?: string;
+    ocr?: OcrSecurityRuntimeOptions;
   }
-): Promise<{ allowed: true; mode: 'firebase_user' | 'same_origin_browser'; uid?: string } | { allowed: false; response: ApiSecurityResponse }> {
-  const bearer = extractBearerToken(req.headers);
+): Promise<ExtractAuthorizationResult> {
   const projectId = config?.firebaseProjectId ?? resolveFirebaseProjectId();
   const verifier = config?.verifyIdToken ?? verifyFirebaseIdTokenDefault;
-
-  // If a Bearer token is supplied, it MUST be a valid Firebase ID token (reject forged tokens & raw API keys)
-  if (bearer) {
-    if (bearer.startsWith('ls_live_')) {
-      return {
-        allowed: false,
-        response: {
-          status: 403,
-          body: {
-            success: false,
-            error: {
-              code: 'USE_PUBLIC_REST_ENDPOINT',
-              message: 'API keys must be sent to POST /api/v1/extract, not /api/extract-document.',
-            },
-          },
-        },
-      };
-    }
-
-    const verified = await verifier(bearer, projectId);
-    if (!verified) {
-      return {
-        allowed: false,
-        response: {
-          status: 401,
-          body: {
-            success: false,
-            error: {
-              code: 'INVALID_AUTH_TOKEN',
-              message: 'Invalid or expired authentication session. Please sign in again.',
-            },
-          },
-        },
-      };
-    }
-
-    return { allowed: true, mode: 'firebase_user', uid: verified.uid };
-  }
-
-  // Otherwise permit verified same-origin browser requests from the web workspace or homepage demo
-  const clientMarker = getHeaderValue(req.headers, 'x-ca-saarthi-client').toLowerCase();
-  const isKnownClient = clientMarker === 'web-workspace' || clientMarker === 'web-demo';
-
-  const secFetchSite = getHeaderValue(req.headers, 'sec-fetch-site').toLowerCase();
-  const hostHeader = (
-    getHeaderValue(req.headers, 'x-forwarded-host') || getHeaderValue(req.headers, 'host')
-  )
-    .split(',')[0]
-    .trim()
-    .toLowerCase();
-  const originHeader = getHeaderValue(req.headers, 'origin');
-  const refererHeader = getHeaderValue(req.headers, 'referer');
-
-  let originMatchesHost = false;
-  if (hostHeader && (originHeader || refererHeader)) {
-    try {
-      const sourceUrl = new URL(originHeader || refererHeader);
-      originMatchesHost = sourceUrl.host.toLowerCase() === hostHeader;
-    } catch {
-      originMatchesHost = false;
-    }
-  }
-
-  const isSameOrigin = secFetchSite === 'same-origin' || originMatchesHost;
-
-  if (isKnownClient && isSameOrigin) {
-    return { allowed: true, mode: 'same_origin_browser' };
-  }
-
-  return {
-    allowed: false,
-    response: {
-      status: 401,
-      body: {
-        success: false,
-        error: {
-          code: 'BROWSER_SESSION_REQUIRED',
-          message:
-            'Browser OCR requests must originate from the CA Saarthi AI workspace or include a valid Firebase ID token. For programmatic access, use POST /api/v1/extract with an API key.',
-        },
-      },
-    },
-  };
+  return authorizeExtractDocumentRequest(req, {
+    verifyIdToken: verifier,
+    firebaseProjectId: projectId,
+    ocrOptions: config?.ocr,
+  });
 }
 
 /**
