@@ -1054,23 +1054,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     }
   };
 
-  // Load initial server store only in guest mode if local is empty
-  useEffect(() => {
-    if (!isAuthReady || currentUser) return;
-    fetch('/api/nosql/store')
-      .then((r) => r.json())
-      .then((res) => {
-        if (res?.success && res.store) {
-          if (Array.isArray(res.store.bills) && res.store.bills.length > 0 && savedBills.length === 0) {
-            setSavedBills(res.store.bills);
-          }
-          if (Array.isArray(res.store.documents) && res.store.documents.length > 0 && savedDocuments.length === 0) {
-            setSavedDocuments(res.store.documents);
-          }
-        }
-      })
-      .catch(() => {});
-  }, [isAuthReady, currentUser]);
+  // Guest workspace persistence is strictly browser-local (localStorage); /api/nosql/store is disabled.
 
   // Debounced persistence: when signed out, save to local guest storage; when signed in, sync explicit preference changes to Firestore
   useEffect(() => {
@@ -1127,17 +1111,6 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         localStorage.setItem(STORAGE_KEYS.SELECTED_COLUMNS, JSON.stringify(selectedColumnKeys));
       } catch {
         // ignore quota issues
-      }
-      if (savedBills.length > 0 || savedDocuments.length > 0) {
-        fetch('/api/nosql/store', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            bills: savedBills,
-            documents: savedDocuments,
-            selectedColumns: selectedColumnKeys,
-          }),
-        }).catch(() => {});
       }
     }, 350);
     return () => clearTimeout(timer);
@@ -1715,9 +1688,24 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       : [];
 
     try {
+      const requestHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-CA-Saarthi-Client': 'web-workspace',
+      };
+      if (auth.currentUser) {
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          if (idToken) {
+            requestHeaders['Authorization'] = `Bearer ${idToken}`;
+          }
+        } catch {
+          // Fall back to same-origin browser workspace header if token refresh fails
+        }
+      }
+
       const apiRes = await fetch('/api/extract-document', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: requestHeaders,
         signal: controller.signal,
         body: JSON.stringify({
           images,
@@ -8215,74 +8203,38 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             apiKeys={apiKeys}
             isLoggedIn={Boolean(currentUser)}
             onGenerateApiKey={async (label) => {
-              if (currentUser) {
-                return createAndSaveApiKeyToFirestore(currentUser.uid, label);
+              if (!currentUser) {
+                showToast('Please sign in with a verified Google account to manage API keys.');
+                return undefined as any;
               }
-              const randomBytes = new Uint8Array(24);
-              window.crypto.getRandomValues(randomBytes);
-              const hexPart = Array.from(randomBytes)
-                .map((b) => b.toString(16).padStart(2, '0'))
-                .join('');
-              const rawKey = `ls_live_${hexPart}`;
-              const hashBuf = await window.crypto.subtle.digest(
-                'SHA-256',
-                new TextEncoder().encode(rawKey)
-              );
-              const keyHash = Array.from(new Uint8Array(hashBuf))
-                .map((b) => b.toString(16).padStart(2, '0'))
-                .join('');
-              const record = {
-                id: `key_${Date.now()}`,
-                name: label,
-                label,
-                keyPrefix: rawKey.slice(0, 12),
-                keyHash,
-                createdAt: new Date().toISOString(),
-                status: 'active' as const,
-                revoked: false,
-                ownerUid: 'local_user',
-              };
               try {
-                await fetch('/api/v1/keys/register', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    keyHash,
-                    keyPrefix: record.keyPrefix,
-                    name: label,
-                    uid: 'local_user',
-                    action: 'register',
-                  }),
-                });
-              } catch {
-                // Ignore network failure
+                const created = await createAndSaveApiKeyToFirestore(currentUser.uid, label);
+                showToast('Generated new API key.');
+                return created;
+              } catch (err) {
+                const msg =
+                  err instanceof Error && err.message
+                    ? err.message
+                    : 'Public REST API key registration is temporarily unavailable.';
+                showToast(msg);
+                return undefined as any;
               }
-              setApiKeys((prev) => [record, ...prev]);
-              showToast('Generated new API key.');
-              return { rawKey, record };
             }}
             onRevokeApiKey={async (keyId, keyHash) => {
-              if (currentUser) {
-                await revokeApiKeyInFirestore(currentUser.uid, keyId);
-              } else {
-                setApiKeys((prev) =>
-                  prev.map((k) =>
-                    k.id === keyId ? { ...k, status: 'revoked', revoked: true } : k
-                  )
-                );
-                if (keyHash) {
-                  try {
-                    await fetch('/api/v1/keys/register', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ keyHash, action: 'revoke' }),
-                    });
-                  } catch {
-                    // Ignore network failure
-                  }
-                }
+              if (!currentUser) {
+                showToast('Please sign in with a verified Google account to revoke API keys.');
+                return;
               }
-              showToast('API key revoked.');
+              try {
+                await revokeApiKeyInFirestore(currentUser.uid, keyId, keyHash);
+                showToast('API key revoked.');
+              } catch (err) {
+                const msg =
+                  err instanceof Error && err.message
+                    ? err.message
+                    : 'Could not confirm API key revocation. Please retry.';
+                showToast(msg);
+              }
             }}
             onDeleteAllUserData={async (): Promise<AccountDataDeletionResult> => {
               const knownClientIds = Array.from(
@@ -8294,19 +8246,6 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   ? () => deleteEntireUserAccountDataFromFirestore(currentUser.uid, knownClientIds)
                   : undefined,
                 storage: typeof window !== 'undefined' ? window.localStorage : null,
-                clearGuestServerStore: !currentUser
-                  ? async () => {
-                      await fetch('/api/nosql/store', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                          bills: [],
-                          documents: [],
-                          selectedColumns: selectedColumnKeys,
-                        }),
-                      });
-                    }
-                  : undefined,
                 onClearMemoryState: () => {
                   suppressPostDeletionResyncRef.current = true;
                   setSavedBills([]);

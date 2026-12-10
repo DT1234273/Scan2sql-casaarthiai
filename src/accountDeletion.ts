@@ -135,7 +135,10 @@ export function sanitizeDeletionError(
     return {
       scope,
       code: 'permission-denied',
-      message: `Firestore denied delete permission for ${scope.replace(/_/g, ' ')}.`,
+      message:
+        scope === 'api_keys'
+          ? 'Permission denied while revoking or deleting API keys.'
+          : `Firestore denied delete permission for ${scope.replace(/_/g, ' ')}.`,
     };
   }
 
@@ -164,7 +167,10 @@ export function sanitizeDeletionError(
     return {
       scope,
       code: 'unavailable',
-      message: `Network or Firestore service error while deleting ${scope.replace(/_/g, ' ')}.`,
+      message:
+        scope === 'api_keys'
+          ? 'Could not confirm server-side API key revocation because durable key storage is unavailable or unreachable.'
+          : `Network or Firestore service error while deleting ${scope.replace(/_/g, ' ')}.`,
     };
   }
 
@@ -220,6 +226,7 @@ export async function executeFirestoreAccountDeletion(params: {
   knownClientIds?: string[];
   adapter: FirestoreAccountDeletionAdapter;
   revokeApiKeyHash?: (keyHash: string) => Promise<void>;
+  requireApiKeyRevocation?: boolean;
 }): Promise<AccountDataDeletionResult> {
   const {
     actorUid,
@@ -228,6 +235,7 @@ export async function executeFirestoreAccountDeletion(params: {
     knownClientIds = [],
     adapter,
     revokeApiKeyHash,
+    requireApiKeyRevocation = false,
   } = params;
 
   const counts = createEmptyFirestoreDeletionCounts();
@@ -398,11 +406,22 @@ export async function executeFirestoreAccountDeletion(params: {
     for (const apiKey of apiKeys) {
       if (!isValidFirestoreDocId(apiKey.id)) continue;
       try {
+        // Revoke on the authoritative server store BEFORE deleting the Firestore record.
+        // Never swallow revocation errors: if server revocation cannot be confirmed,
+        // keep both the apiKeys doc and /users/{uid} intact so the deletion reports
+        // partial_failure and remains retryable.
+        if (apiKey.keyHash && (revokeApiKeyHash || requireApiKeyRevocation)) {
+          if (!revokeApiKeyHash) {
+            const unavailableErr = new Error(
+              'Server-side API key revocation handler is unavailable.'
+            ) as Error & { code: string };
+            unavailableErr.code = 'unavailable';
+            throw unavailableErr;
+          }
+          await revokeApiKeyHash(apiKey.keyHash);
+        }
         await adapter.deleteApiKey(uid, apiKey.id);
         counts.apiKeys += 1;
-        if (apiKey.keyHash && revokeApiKeyHash) {
-          await revokeApiKeyHash(apiKey.keyHash).catch(() => {});
-        }
       } catch (err) {
         failures.push(sanitizeDeletionError(err, 'api_keys'));
       }

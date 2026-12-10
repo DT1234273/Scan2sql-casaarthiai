@@ -1,0 +1,23 @@
+{
+  "name": "CA Saarthi AI",
+  "short_name": "CA Saarthi AI",
+  "description": "GST Invoice OCR, TallyPrime XML export, and GSTR-2B reconciliation for Indian Chartered Accountants.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B132B",
+  "theme_color": "#0B132B",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

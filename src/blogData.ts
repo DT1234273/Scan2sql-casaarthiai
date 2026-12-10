@@ -761,7 +761,12 @@ export function syncBlogDocumentSeoTags(pathname: string): void {
       '@id': `${SITE_DOMAIN}/#organization`,
       name: BRAND_NAME,
       url: `${SITE_DOMAIN}/`,
-      logo: { '@type': 'ImageObject', url: `${SITE_DOMAIN}/ca-saarthi-icon.svg` },
+      logo: {
+        '@type': 'ImageObject',
+        url: `${SITE_DOMAIN}/icon-512.png`,
+        width: 512,
+        height: 512,
+      },
     },
     {
       '@type': 'BreadcrumbList',

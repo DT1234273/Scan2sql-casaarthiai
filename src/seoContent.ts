@@ -1465,7 +1465,7 @@ export function resolvePageSeoMetadata(rawUrlOrPath: string): {
   if (routeKind === 'obsolete_gone') {
     return {
       cleanPath,
-      canonicalUrl: `${SITE_DOMAIN}/`,
+      canonicalUrl: '',
       title: `410 Gone — Legacy Personal Finance Page Removed | ${BRAND_NAME}`,
       h1: '410 Gone — Legacy Personal-Finance Page Removed',
       description: `This legacy personal-finance or scheme directory URL has been permanently removed. ${BRAND_NAME} is a B2B GST invoice OCR, TallyPrime XML, and GSTR-2B platform for Indian CA firms.`,
@@ -1480,7 +1480,7 @@ export function resolvePageSeoMetadata(rawUrlOrPath: string): {
   if (routeKind === 'not_found') {
     return {
       cleanPath,
-      canonicalUrl: `${SITE_DOMAIN}/`,
+      canonicalUrl: '',
       title: `404 Page Not Found | ${BRAND_NAME}`,
       h1: '404 — Page Not Found',
       description: `The requested page could not be found on ${BRAND_NAME}. Explore GST Invoice OCR, TallyPrime XML export, and GSTR-2B reconciliation for Indian Chartered Accountants.`,
@@ -1568,9 +1568,9 @@ export function buildJsonLdGraph(rawUrlOrPath: string): Record<string, any> {
       url: SITE_DOMAIN,
       logo: {
         '@type': 'ImageObject',
-        url: `${SITE_DOMAIN}/og-default.png`,
-        width: 1200,
-        height: 630,
+        url: `${SITE_DOMAIN}/icon-512.png`,
+        width: 512,
+        height: 512,
       },
       description: BRAND_TAGLINE,
       areaServed: 'IN',
@@ -1796,7 +1796,11 @@ export function syncDocumentSeoTags(pathname: string): void {
   setMetaTag('meta[name="robots"]', 'name', 'robots', robots);
   setMetaTag('meta[property="og:title"]', 'property', 'og:title', title);
   setMetaTag('meta[property="og:description"]', 'property', 'og:description', description);
-  setMetaTag('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+  if (canonicalUrl) {
+    setMetaTag('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+  } else {
+    document.head.querySelector('meta[property="og:url"]')?.remove();
+  }
   setMetaTag('meta[property="og:type"]', 'property', 'og:type', articleSpec ? 'article' : 'website');
   setMetaTag('meta[property="og:site_name"]', 'property', 'og:site_name', BRAND_NAME);
   setMetaTag('meta[property="og:image"]', 'property', 'og:image', DEFAULT_OG_IMAGE);
@@ -1806,12 +1810,16 @@ export function syncDocumentSeoTags(pathname: string): void {
   setMetaTag('meta[name="twitter:image"]', 'name', 'twitter:image', DEFAULT_OG_IMAGE);
 
   let canonicalLink = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-  if (!canonicalLink) {
-    canonicalLink = document.createElement('link');
-    canonicalLink.setAttribute('rel', 'canonical');
-    document.head.appendChild(canonicalLink);
+  if (canonicalUrl) {
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.setAttribute('href', canonicalUrl);
+  } else if (canonicalLink) {
+    canonicalLink.remove();
   }
-  canonicalLink.setAttribute('href', canonicalUrl);
 
   // Sync hreflang links (en-IN, hi-IN, x-default) per Task 12
   document.head.querySelectorAll('link[rel="alternate"][hreflang]').forEach((el) => el.remove());

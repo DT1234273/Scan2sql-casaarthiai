@@ -675,11 +675,54 @@ export async function saveApiKeyToFirestore(
   }
 }
 
+async function getFreshOwnerIdToken(userId: string): Promise<string> {
+  const cur = auth.currentUser;
+  if (!cur || cur.uid !== userId || cur.emailVerified !== true) {
+    const err = new Error('A verified signed-in account is required.') as Error & { code: string };
+    err.code = 'unauthenticated';
+    throw err;
+  }
+  return cur.getIdToken();
+}
+
+async function parseServerSecurityError(
+  res: Response,
+  fallbackMessage: string
+): Promise<Error & { code: string }> {
+  let message = fallbackMessage;
+  try {
+    const body = (await res.json()) as {
+      error?: string | { message?: string };
+    };
+    if (typeof body?.error === 'string' && body.error.trim()) {
+      message = body.error.trim();
+    } else if (body?.error && typeof body.error === 'object' && typeof body.error.message === 'string' && body.error.message.trim()) {
+      message = body.error.message.trim();
+    }
+  } catch {
+    // Keep fallback message
+  }
+  const err = new Error(message) as Error & { code: string };
+  if (res.status === 503 || res.status === 502 || res.status === 504) {
+    err.code = 'unavailable';
+  } else if (res.status === 401) {
+    err.code = 'unauthenticated';
+  } else if (res.status === 403) {
+    err.code = 'permission-denied';
+  } else if (res.status === 400 || res.status === 404) {
+    err.code = 'failed-precondition';
+  } else {
+    err.code = 'unknown';
+  }
+  return err;
+}
+
 export async function createAndSaveApiKeyToFirestore(
   userId: string,
   label: string
 ): Promise<{ rawKey: string; record: UserApiKeyRecord }> {
   const uid = userId;
+  const idToken = await getFreshOwnerIdToken(uid);
   const randomBytes = new Uint8Array(18);
   crypto.getRandomValues(randomBytes);
   const tokenHex = Array.from(randomBytes)
@@ -701,18 +744,29 @@ export async function createAndSaveApiKeyToFirestore(
     status: 'active',
   };
 
-  await saveApiKeyToFirestore(uid, record);
-  fetch('/api/v1/keys/register', {
+  // Register on the authoritative durable server store BEFORE persisting to Firestore.
+  // Fails closed (e.g. 503) if durable server-side storage is not configured.
+  const res = await fetch('/api/v1/keys/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
     body: JSON.stringify({
+      keyId: record.id,
       keyHash,
       keyPrefix,
       label: record.label,
-      ownerUid: uid,
     }),
-  }).catch(() => {});
+  });
+  if (!res.ok) {
+    throw await parseServerSecurityError(
+      res,
+      'Public REST API key registration is temporarily unavailable.'
+    );
+  }
 
+  await saveApiKeyToFirestore(uid, record);
   return { rawKey, record };
 }
 
@@ -722,12 +776,23 @@ export async function revokeApiKeyInFirestore(
   keyHash?: string
 ): Promise<void> {
   const keyId = sanitizeId(rawKeyId, 'KEY');
-  if (keyHash) {
-    fetch('/api/v1/keys/revoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ keyHash }),
-    }).catch(() => {});
+  const idToken = await getFreshOwnerIdToken(userId);
+  const res = await fetch('/api/v1/keys/revoke', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      keyId,
+      ...(keyHash ? { keyHash } : {}),
+    }),
+  });
+  if (!res.ok) {
+    throw await parseServerSecurityError(
+      res,
+      'Could not confirm API key revocation on the server.'
+    );
   }
   await deleteApiKeyFromFirestore(userId, keyId);
 }
@@ -845,12 +910,23 @@ export async function deleteEntireUserAccountDataFromFirestore(
     targetUserId: userId,
     knownClientIds,
     adapter: createFirestoreAccountDeletionAdapter(),
+    requireApiKeyRevocation: true,
     revokeApiKeyHash: async (keyHash: string) => {
-      await fetch('/api/v1/keys/revoke', {
+      const idToken = await getFreshOwnerIdToken(userId);
+      const res = await fetch('/api/v1/keys/revoke', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({ keyHash }),
       });
+      if (!res.ok) {
+        throw await parseServerSecurityError(
+          res,
+          'Could not confirm server-side API key revocation.'
+        );
+      }
     },
   });
 }

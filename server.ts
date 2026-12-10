@@ -2,57 +2,32 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
-import crypto from 'crypto';
+import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import { getPrerenderedSeoHtml, getCanonicalSitemapEntries, SITE_DOMAIN } from './src/seoContent';
 import { normalizeGeminiExtractionConfidence } from './src/fieldEvidence';
+import {
+  authenticatePublicExtractRequest,
+  authorizeBrowserExtractRequest,
+  defaultApiSecurityConfig,
+  handleApiKeyManagementRequest,
+  handleDisabledNoSqlStoreRequest,
+  type ApiSecurityResponse,
+  type ApiSecurityRuntimeConfig,
+} from './src/server/apiSecurity';
 
 dotenv.config();
 
 const PORT = 3000;
-const NOSQL_DB_FILE = path.resolve(process.cwd(), 'nosql_store.json');
 
-interface RegisteredApiKeyHash {
-  keyHash: string;
-  keyPrefix: string;
-  name: string;
-  uid: string;
-  status: 'active' | 'revoked';
-  createdAt: string;
-}
-
-interface NoSQLStoreData {
-  bills: any[];
-  documents: any[];
-  selectedColumns?: string[];
-  apiKeyHashes?: RegisteredApiKeyHash[];
-}
-
-function readNoSQLStore(): NoSQLStoreData {
-  try {
-    if (fs.existsSync(NOSQL_DB_FILE)) {
-      const raw = fs.readFileSync(NOSQL_DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return {
-        bills: Array.isArray(parsed.bills) ? parsed.bills : [],
-        documents: Array.isArray(parsed.documents) ? parsed.documents : [],
-        selectedColumns: Array.isArray(parsed.selectedColumns) ? parsed.selectedColumns : undefined,
-        apiKeyHashes: Array.isArray(parsed.apiKeyHashes) ? parsed.apiKeyHashes : [],
-      };
+function sendSecurityResponse(res: express.Response, payload: ApiSecurityResponse): void {
+  if (payload.headers) {
+    for (const [k, v] of Object.entries(payload.headers)) {
+      res.setHeader(k, v);
     }
-  } catch {
-    // ignore read error
   }
-  return { bills: [], documents: [], apiKeyHashes: [] };
-}
-
-function writeNoSQLStore(data: NoSQLStoreData): void {
-  try {
-    fs.writeFileSync(NOSQL_DB_FILE, JSON.stringify(data, null, 2), 'utf-8');
-  } catch {
-    // ignore write error
-  }
+  res.status(payload.status).json(payload.body);
 }
 
 function getGeminiClient(): GoogleGenAI {
@@ -243,41 +218,10 @@ function parseMultipartFile(
   return null;
 }
 
-async function startServer() {
-  const app = express();
-
-  // ---------------------------------------------------------------------------
-  // 0. Canonical Host Redirect (Task 10: apex casaarthiai.in -> www.casaarthiai.in 301)
-  // ---------------------------------------------------------------------------
-  app.use((req, res, next) => {
-    const reqHost = (req.headers.host || '').toLowerCase();
-    if (reqHost === 'casaarthiai.in') {
-      res.redirect(301, `https://www.casaarthiai.in${req.originalUrl}`);
-      return;
-    }
-    const configuredSiteUrl = process.env.PUBLIC_SITE_URL;
-    if (
-      configuredSiteUrl &&
-      reqHost &&
-      !reqHost.includes('localhost') &&
-      !reqHost.includes('127.0.0.1') &&
-      !reqHost.includes('.run.app') &&
-      !reqHost.includes('googleusercontent.com')
-    ) {
-      try {
-        const targetUrl = new URL(configuredSiteUrl);
-        if (targetUrl.host && reqHost !== targetUrl.host.toLowerCase()) {
-          const redirectDestination = `${targetUrl.protocol}//${targetUrl.host}${req.originalUrl}`;
-          res.redirect(301, redirectDestination);
-          return;
-        }
-      } catch {
-        // Ignore invalid PUBLIC_SITE_URL
-      }
-    }
-    next();
-  });
-
+export function mountApiRoutes(
+  app: express.Express,
+  securityConfig: ApiSecurityRuntimeConfig = defaultApiSecurityConfig
+): void {
   // Raw body capture for multipart uploads on /api/v1/extract
   app.use('/api/v1/extract', express.raw({ type: () => true, limit: '16mb' }));
 
@@ -285,9 +229,15 @@ async function startServer() {
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
   // ---------------------------------------------------------------------------
-  // 1. Multi-Page Vision OCR & Structured GST Bill Extractor (Part 5.1 & 5.2)
+  // 1. Multi-Page Vision OCR & Structured GST Bill Extractor (Browser Internal)
   // ---------------------------------------------------------------------------
   app.post('/api/extract-document', async (req, res) => {
+    const browserAuth = await authorizeBrowserExtractRequest(req, securityConfig);
+    if (!browserAuth.allowed) {
+      sendSecurityResponse(res, browserAuth.response);
+      return;
+    }
+
     const rawBodyBytes = Buffer.byteLength(JSON.stringify(req.body || {}), 'utf8');
     if (rawBodyBytes > API_MAX_PAYLOAD_BYTES) {
       res.status(413).json({
@@ -528,100 +478,28 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // 3. Public API v1: Key Hash Registration & POST /api/v1/extract (Part 6)
+  // 3. Public API v1: Authenticated Key Management & Fail-Closed POST /api/v1/extract
   // ---------------------------------------------------------------------------
-  const BUILTIN_DEFAULT_API_KEY = (process.env.PUBLIC_API_SANDBOX_KEY || '').trim();
-  const BUILTIN_DEFAULT_KEY_HASH = BUILTIN_DEFAULT_API_KEY
-    ? crypto
-        .createHash('sha256')
-        .update(BUILTIN_DEFAULT_API_KEY, 'utf8')
-        .digest('hex')
-    : '';
+  app.all('/api/v1/keys', async (req, res) => {
+    const secRes = await handleApiKeyManagementRequest(req, securityConfig);
+    sendSecurityResponse(res, secRes);
+  });
 
-  app.post('/api/v1/keys/register', (req, res) => {
-    const { keyHash, keyPrefix, name, uid, action } = (req.body || {}) as {
-      keyHash?: string;
-      keyPrefix?: string;
-      name?: string;
-      uid?: string;
-      action?: 'register' | 'revoke';
-    };
-
-    if (!keyHash || typeof keyHash !== 'string' || keyHash.length !== 64) {
-      res.status(400).json({ success: false, error: 'Valid 64-char SHA-256 keyHash is required.' });
-      return;
-    }
-
-    const store = readNoSQLStore();
-    const list = store.apiKeyHashes || [];
-    const existingIdx = list.findIndex((k) => k.keyHash === keyHash);
-
-    if (action === 'revoke') {
-      if (existingIdx >= 0) {
-        list[existingIdx].status = 'revoked';
-      }
-    } else {
-      const record: RegisteredApiKeyHash = {
-        keyHash,
-        keyPrefix: keyPrefix || 'ls_live_',
-        name: name || 'API Key',
-        uid: uid || 'user',
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      };
-      if (existingIdx >= 0) {
-        list[existingIdx] = record;
-      } else {
-        list.push(record);
-      }
-    }
-
-    store.apiKeyHashes = list;
-    writeNoSQLStore(store);
-    res.json({ success: true });
+  app.all('/api/v1/keys/*', async (req, res) => {
+    const secRes = await handleApiKeyManagementRequest(req, securityConfig);
+    sendSecurityResponse(res, secRes);
   });
 
   app.post('/api/v1/extract', async (req, res) => {
-    // 1. Authenticate API Key via SHA-256 hash comparison (or optional env-configured sandbox key)
-    const authHeader = String(req.headers.authorization || '');
-    const headerApiKey = String(req.headers['x-api-key'] || '');
-    const rawKey = (
-      authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7).trim()
-        : headerApiKey.trim()
-    ) || BUILTIN_DEFAULT_API_KEY;
-
-    const incomingHash = rawKey
-      ? crypto.createHash('sha256').update(rawKey, 'utf8').digest('hex')
-      : '';
-    const store = readNoSQLStore();
-    const matchedKey =
-      Boolean(BUILTIN_DEFAULT_KEY_HASH && incomingHash === BUILTIN_DEFAULT_KEY_HASH)
-        ? {
-            keyHash: BUILTIN_DEFAULT_KEY_HASH,
-            keyPrefix: 'ls_live_',
-            name: 'Env Sandbox Key',
-            uid: 'system',
-            status: 'active' as const,
-            createdAt: new Date().toISOString(),
-          }
-        : (store.apiKeyHashes || []).find(
-            (k) => Boolean(incomingHash) && k.keyHash === incomingHash && k.status === 'active'
-          );
-
-    if (!matchedKey) {
-      res.status(403).json({
-        success: false,
-        error: {
-          code: 'INVALID_OR_REVOKED_API_KEY',
-          message: 'The provided API key is invalid or has been revoked. Generate an active key in Settings > API.',
-        },
-      });
+    // 1. Authenticate API Key strictly against authoritative durable store (fail closed; no sandbox fallback)
+    const authOutcome = await authenticatePublicExtractRequest(req, securityConfig);
+    if (!authOutcome.authenticated) {
+      sendSecurityResponse(res, authOutcome.response);
       return;
     }
 
     // 2. Enforce rate limiting
-    const rateStatus = checkRateLimit(incomingHash);
+    const rateStatus = checkRateLimit(authOutcome.keyHash);
     res.setHeader('X-RateLimit-Limit', String(API_RATE_LIMIT_MAX_PER_MIN));
     res.setHeader('X-RateLimit-Remaining', String(rateStatus.remaining));
     res.setHeader('X-RateLimit-Reset', String(rateStatus.resetInSec));
@@ -788,25 +666,60 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Persistent Store Endpoints
+  // 4. Disabled Legacy Store Endpoint (P0 Security Containment)
   // ---------------------------------------------------------------------------
-  app.get('/api/nosql/store', (_req, res) => {
-    const store = readNoSQLStore();
-    res.json({ success: true, store });
+  app.all('/api/nosql/store', (_req, res) => {
+    sendSecurityResponse(res, handleDisabledNoSqlStoreRequest());
+  });
+  app.all('/api/nosql/store/*', (_req, res) => {
+    sendSecurityResponse(res, handleDisabledNoSqlStoreRequest());
+  });
+}
+
+export function createExpressApiApp(
+  securityConfig: ApiSecurityRuntimeConfig = defaultApiSecurityConfig
+): express.Express {
+  const app = express();
+  mountApiRoutes(app, securityConfig);
+  return app;
+}
+
+async function startServer() {
+  const app = express();
+
+  // ---------------------------------------------------------------------------
+  // 0. Canonical Host Redirect (Task 10: apex casaarthiai.in -> www.casaarthiai.in 301)
+  // ---------------------------------------------------------------------------
+  app.use((req, res, next) => {
+    const reqHost = (req.headers.host || '').toLowerCase();
+    if (reqHost === 'casaarthiai.in') {
+      res.redirect(301, `https://www.casaarthiai.in${req.originalUrl}`);
+      return;
+    }
+    const configuredSiteUrl = process.env.PUBLIC_SITE_URL;
+    if (
+      configuredSiteUrl &&
+      reqHost &&
+      !reqHost.includes('localhost') &&
+      !reqHost.includes('127.0.0.1') &&
+      !reqHost.includes('.run.app') &&
+      !reqHost.includes('googleusercontent.com')
+    ) {
+      try {
+        const targetUrl = new URL(configuredSiteUrl);
+        if (targetUrl.host && reqHost !== targetUrl.host.toLowerCase()) {
+          const redirectDestination = `${targetUrl.protocol}//${targetUrl.host}${req.originalUrl}`;
+          res.redirect(301, redirectDestination);
+          return;
+        }
+      } catch {
+        // Ignore invalid PUBLIC_SITE_URL
+      }
+    }
+    next();
   });
 
-  app.post('/api/nosql/store', (req, res) => {
-    const { bills, documents, selectedColumns } = req.body as NoSQLStoreData;
-    const current = readNoSQLStore();
-    const updated: NoSQLStoreData = {
-      bills: Array.isArray(bills) ? bills : current.bills,
-      documents: Array.isArray(documents) ? documents : current.documents,
-      selectedColumns: Array.isArray(selectedColumns) ? selectedColumns : current.selectedColumns,
-      apiKeyHashes: current.apiKeyHashes,
-    };
-    writeNoSQLStore(updated);
-    res.json({ success: true, store: updated });
-  });
+  mountApiRoutes(app, defaultApiSecurityConfig);
 
   // ---------------------------------------------------------------------------
   // 5. Dynamic /sitemap.xml & /robots.txt honoring SITE_DOMAIN
@@ -858,10 +771,22 @@ async function startServer() {
       /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
       `<meta name="robots" content="${seo.robots}" />`
     );
-    html = html.replace(
-      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>(\s*<link\s+rel="alternate"\s+hreflang="[^"]*"\s+href="[^"]*"\s*\/?>)*/i,
-      `<link rel="canonical" href="${seo.canonicalUrl}" />${seo.hreflangHtml ? `\n    ${seo.hreflangHtml}` : ''}`
-    );
+    if (seo.canonicalUrl) {
+      html = html.replace(
+        /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>(\s*<link\s+rel="alternate"\s+hreflang="[^"]*"\s+href="[^"]*"\s*\/?>)*/i,
+        `<link rel="canonical" href="${seo.canonicalUrl}" />${seo.hreflangHtml ? `\n    ${seo.hreflangHtml}` : ''}`
+      );
+      html = html.replace(
+        /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:url" content="${seo.canonicalUrl}" />`
+      );
+    } else {
+      html = html.replace(
+        /\s*<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>(\s*<link\s+rel="alternate"\s+hreflang="[^"]*"\s+href="[^"]*"\s*\/?>)*/i,
+        ''
+      );
+      html = html.replace(/\s*<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, '');
+    }
     html = html.replace(
       /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
       `<meta property="og:title" content="${seo.title.replace(/"/g, '&quot;')}" />`
@@ -869,10 +794,6 @@ async function startServer() {
     html = html.replace(
       /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
       `<meta property="og:description" content="${seo.description.replace(/"/g, '&quot;')}" />`
-    );
-    html = html.replace(
-      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:url" content="${seo.canonicalUrl}" />`
     );
     html = html.replace(
       /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
@@ -963,4 +884,10 @@ async function startServer() {
   });
 }
 
-startServer();
+const isDirectEntry =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectEntry) {
+  startServer();
+}

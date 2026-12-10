@@ -1152,7 +1152,10 @@ export const LedgerSutraHomepageSections: React.FC<{
       const dataUrl = await base64Promise;
       const res = await fetch('/api/extract-document', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CA-Saarthi-Client': 'web-demo',
+        },
         body: JSON.stringify({
           fileName: file.name,
           images: [{ mimeType: file.type || 'image/jpeg', data: dataUrl }],

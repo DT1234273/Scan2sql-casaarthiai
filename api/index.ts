@@ -1,52 +1,27 @@
 import { GoogleGenAI } from '@google/genai';
-import fs from 'fs';
-import path from 'path';
-import crypto from 'crypto';
+import {
+  authenticatePublicExtractRequest,
+  authorizeBrowserExtractRequest,
+  defaultApiSecurityConfig,
+  handleApiKeyManagementRequest,
+  handleDisabledNoSqlStoreRequest,
+  type ApiSecurityResponse,
+  type ApiSecurityRuntimeConfig,
+} from '../src/server/apiSecurity';
 
-interface RegisteredApiKeyHash {
-  keyHash: string;
-  keyPrefix: string;
-  name: string;
-  uid: string;
-  status: 'active' | 'revoked';
-  createdAt: string;
-}
+const API_MAX_PAYLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
+const API_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const API_RATE_LIMIT_MAX_PER_MIN = 30;
 
-interface NoSQLStoreData {
-  bills: any[];
-  documents: any[];
-  selectedColumns?: string[];
-  apiKeyHashes?: RegisteredApiKeyHash[];
-}
-
-const NOSQL_DB_FILE = process.env.VERCEL
-  ? path.join('/tmp', 'nosql_store.json')
-  : path.resolve(process.cwd(), 'nosql_store.json');
-
-function readNoSQLStore(): NoSQLStoreData {
-  try {
-    if (fs.existsSync(NOSQL_DB_FILE)) {
-      const raw = fs.readFileSync(NOSQL_DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return {
-        bills: Array.isArray(parsed.bills) ? parsed.bills : [],
-        documents: Array.isArray(parsed.documents) ? parsed.documents : [],
-        selectedColumns: Array.isArray(parsed.selectedColumns) ? parsed.selectedColumns : undefined,
-        apiKeyHashes: Array.isArray(parsed.apiKeyHashes) ? parsed.apiKeyHashes : [],
-      };
+function sendSecurityResponse(res: any, secRes: ApiSecurityResponse) {
+  if (secRes.headers) {
+    for (const [k, v] of Object.entries(secRes.headers)) {
+      if (typeof res.setHeader === 'function') {
+        res.setHeader(k, v);
+      }
     }
-  } catch {
-    // ignore read error
   }
-  return { bills: [], documents: [], apiKeyHashes: [] };
-}
-
-function writeNoSQLStore(data: NoSQLStoreData): void {
-  try {
-    fs.writeFileSync(NOSQL_DB_FILE, JSON.stringify(data, null, 2), 'utf-8');
-  } catch {
-    // ignore write error
-  }
+  return res.status(secRes.status).json(secRes.body);
 }
 
 function safeParseJson(rawInput: string): any | null {
@@ -61,6 +36,60 @@ function safeParseJson(rawInput: string): any | null {
   } catch {
     return null;
   }
+}
+
+function normalizeConfidenceFields(parsedRaw: Record<string, unknown>): Record<string, unknown> {
+  const rawConf = parsedRaw.confidence;
+  const numConf =
+    rawConf === undefined || rawConf === null || rawConf === '' || typeof rawConf === 'boolean'
+      ? NaN
+      : typeof rawConf === 'number'
+      ? rawConf
+      : typeof rawConf === 'string' && rawConf.trim() !== ''
+      ? Number(rawConf.trim())
+      : NaN;
+  const validConf =
+    Number.isFinite(numConf) && numConf >= 0 && numConf <= 100
+      ? Number(numConf.toFixed(1))
+      : null;
+  return {
+    ...parsedRaw,
+    confidence: validConf !== null ? validConf : 0,
+    confidenceSource: validConf !== null && validConf > 0 ? 'model_reported' : 'unavailable',
+  };
+}
+
+function parseMultipartFile(
+  rawBuffer: Buffer,
+  contentType: string
+): { fileName: string; mimeType: string; base64Data: string } | null {
+  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+  if (!boundaryMatch) return null;
+  const boundary = `--${boundaryMatch[1] || boundaryMatch[2]}`;
+  const rawBinary = rawBuffer.toString('latin1');
+  const parts = rawBinary.split(boundary);
+
+  for (const part of parts) {
+    if (!part || part === '--\r\n' || part === '--') continue;
+    const headerEndIndex = part.indexOf('\r\n\r\n');
+    if (headerEndIndex === -1) continue;
+    const headerBlock = part.slice(0, headerEndIndex);
+    if (!/name="file"|filename=/i.test(headerBlock)) continue;
+
+    const fileNameMatch = headerBlock.match(/filename="([^"]+)"/i);
+    const mimeMatch = headerBlock.match(/Content-Type:\s*([^\r\n;]+)/i);
+    let bodyLatin1 = part.slice(headerEndIndex + 4);
+    if (bodyLatin1.endsWith('\r\n')) {
+      bodyLatin1 = bodyLatin1.slice(0, -2);
+    }
+    const fileBuf = Buffer.from(bodyLatin1, 'latin1');
+    return {
+      fileName: fileNameMatch ? fileNameMatch[1] : 'uploaded-invoice.pdf',
+      mimeType: mimeMatch ? mimeMatch[1].trim() : 'application/pdf',
+      base64Data: fileBuf.toString('base64'),
+    };
+  }
+  return null;
 }
 
 const GST_STATE_CODES_SERVER: Record<string, string> = {
@@ -107,173 +136,8 @@ function verifyGstinMod36Server(gstin: string): { valid: boolean; expectedCheckC
   return { valid: gstin[14] === expectedCheckChar, expectedCheckChar };
 }
 
-export default async function handler(req: any, res: any) {
-  const url = String(req.url || '');
-
-  // 1. Handle /api/gstin/status-config
-  if (url.includes('/api/gstin/status-config')) {
-    return res.status(200).json({
-      configured: true,
-      message: 'Direct GSTIN verification engine active.',
-    });
-  }
-
-  // 2. Handle /api/gstin/verify
-  if (url.includes('/api/gstin/verify') && req.method === 'POST') {
-    const { gstin } = (req.body || {}) as { gstin?: string };
-    const cleanGstin = String(gstin || '').trim().toUpperCase();
-    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleanGstin)) {
-      return res.status(400).json({
-        success: false,
-        configured: true,
-        error: 'Invalid 15-character GSTIN format.',
-        message: 'Invalid 15-character GSTIN format.',
-      });
-    }
-    const stateCode = cleanGstin.slice(0, 2);
-    const stateName = GST_STATE_CODES_SERVER[stateCode];
-    if (!stateName) {
-      return res.status(400).json({
-        success: false,
-        configured: true,
-        error: `Unrecognized State Code "${stateCode}" in GSTIN.`,
-        message: `Unrecognized State Code "${stateCode}" in GSTIN.`,
-      });
-    }
-    const checksum = verifyGstinMod36Server(cleanGstin);
-    if (!checksum.valid) {
-      return res.status(400).json({
-        success: false,
-        configured: true,
-        error: `Mod-36 Checksum Mismatch: 15th character should be "${checksum.expectedCheckChar}".`,
-        message: `Mod-36 Checksum Mismatch: 15th character should be "${checksum.expectedCheckChar}".`,
-      });
-    }
-    const pan = cleanGstin.slice(2, 12);
-    const entityChar = pan[3] || 'C';
-    const constitution = PAN_ENTITY_TYPES[entityChar] || 'Registered Taxpayer';
-    const verificationPayload = {
-      status: 'Valid Structure & Mod-36 Checksum Verified',
-      sts: 'Active (Checksum Verified)',
-      gstin: cleanGstin,
-      pan,
-      stateCode,
-      stateName,
-      constitution,
-      tradeName: `${stateName} (${constitution} • PAN: ${pan})`,
-      legalName: `PAN ${pan} (${constitution})`,
-    };
-    return res.status(200).json({
-      success: true,
-      configured: true,
-      gstin: cleanGstin,
-      data: verificationPayload,
-      result: verificationPayload,
-    });
-  }
-
-  // 3. Handle /api/v1/keys/register & revoke
-  if (url.includes('/api/v1/keys/')) {
-    const { keyHash, keyPrefix, name, label, uid, ownerUid, action } = (req.body || {}) as any;
-    if (!keyHash || typeof keyHash !== 'string') {
-      return res.status(400).json({ success: false, error: 'Valid SHA-256 keyHash is required.' });
-    }
-    const store = readNoSQLStore();
-    const list = store.apiKeyHashes || [];
-    const existingIdx = list.findIndex((k) => k.keyHash === keyHash);
-    if (action === 'revoke' || url.includes('/revoke')) {
-      if (existingIdx >= 0) list[existingIdx].status = 'revoked';
-    } else {
-      const record: RegisteredApiKeyHash = {
-        keyHash,
-        keyPrefix: keyPrefix || 'ls_live_',
-        name: name || label || 'CA Saarthi AI API Key',
-        uid: uid || ownerUid || 'user',
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      };
-      if (existingIdx >= 0) list[existingIdx] = record;
-      else list.push(record);
-    }
-    store.apiKeyHashes = list;
-    writeNoSQLStore(store);
-    return res.status(200).json({ success: true });
-  }
-
-  // 4. Handle /api/nosql/store
-  if (url.includes('/api/nosql/store')) {
-    if (req.method === 'GET') {
-      const store = readNoSQLStore();
-      return res.status(200).json({ success: true, store });
-    }
-    if (req.method === 'POST') {
-      const { bills, documents, selectedColumns } = (req.body || {}) as NoSQLStoreData;
-      const current = readNoSQLStore();
-      const updated: NoSQLStoreData = {
-        bills: Array.isArray(bills) ? bills : current.bills,
-        documents: Array.isArray(documents) ? documents : current.documents,
-        selectedColumns: Array.isArray(selectedColumns) ? selectedColumns : current.selectedColumns,
-        apiKeyHashes: current.apiKeyHashes,
-      };
-      writeNoSQLStore(updated);
-      return res.status(200).json({ success: true, store: updated });
-    }
-  }
-
-  // 5. Handle /api/extract-document & /api/v1/extract
-  if ((url.includes('/api/extract-document') || url.includes('/api/v1/extract')) && req.method === 'POST') {
-    const rawBodyBytes = Buffer.byteLength(JSON.stringify(req.body || {}), 'utf8');
-    if (rawBodyBytes > 15 * 1024 * 1024) {
-      return res.status(413).json({
-        success: false,
-        needsClientOcr: false,
-        fallbackReason: 'PAYLOAD_TOO_LARGE',
-        error: 'Request payload exceeds the 15 MB maximum size limit.',
-      });
-    }
-
-    const { images, embeddedText, fileName } = (req.body || {}) as {
-      images?: Array<{ mimeType: string; data: string }>;
-      embeddedText?: string;
-      fileName?: string;
-    };
-
-    const trimmedEmbedded = embeddedText ? embeddedText.trim().slice(0, 18000) : '';
-
-    try {
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(200).json({
-          success: false,
-          needsClientOcr: true,
-          fallbackReason: 'MISSING_API_KEY',
-        });
-      }
-
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-
-      const parts: any[] = [];
-      if (Array.isArray(images) && images.length > 0) {
-        for (const img of images.slice(0, 10)) {
-          if (img?.data) {
-            const cleanBase64 = img.data.includes(',') ? img.data.split(',')[1] : img.data;
-            parts.push({
-              inlineData: {
-                mimeType: img.mimeType || 'image/jpeg',
-                data: cleanBase64,
-              },
-            });
-          }
-        }
-      }
-
-      const promptText = `You are CA Saarthi AI's high-precision GST Invoice, Bill of Entry & Accounting Document Extraction engine for Indian Chartered Accountants (CA firms).
+function buildExtractionPrompt(fileName: string, trimmedEmbedded: string): string {
+  return `You are CA Saarthi AI's high-precision GST Invoice, Bill of Entry & Accounting Document Extraction engine for Indian Chartered Accountants (CA firms).
 Document File: "${fileName || 'Document'}"
 ${trimmedEmbedded ? `\nDigital PDF Text Layer:\n"""\n${trimmedEmbedded}\n"""\n` : ''}
 Task:
@@ -372,76 +236,475 @@ Return ONLY a valid JSON object matching this exact schema:
   },
   "exactRawText": ""
 }`;
+}
 
-      parts.push({ text: promptText });
+export function createVercelApiHandler(
+  securityConfig: ApiSecurityRuntimeConfig = defaultApiSecurityConfig
+) {
+  const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
-      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      let lastFallbackReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' = 'AI_REQUEST_FAILED';
+  const checkRateLimit = (
+    keyHash: string
+  ): { allowed: boolean; remaining: number; resetInSec: number } => {
+    const now = Date.now();
+    const bucket = rateLimitBuckets.get(keyHash);
+    if (!bucket || now >= bucket.resetAt) {
+      rateLimitBuckets.set(keyHash, { count: 1, resetAt: now + API_RATE_LIMIT_WINDOW_MS });
+      return {
+        allowed: true,
+        remaining: API_RATE_LIMIT_MAX_PER_MIN - 1,
+        resetInSec: Math.ceil(API_RATE_LIMIT_WINDOW_MS / 1000),
+      };
+    }
+    if (bucket.count >= API_RATE_LIMIT_MAX_PER_MIN) {
+      return {
+        allowed: false,
+        remaining: 0,
+        resetInSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+      };
+    }
+    bucket.count += 1;
+    return {
+      allowed: true,
+      remaining: API_RATE_LIMIT_MAX_PER_MIN - bucket.count,
+      resetInSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+    };
+  };
 
-      for (const modelName of candidateModels) {
-        try {
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('AI_TIMEOUT')), 11000)
-          );
-          const response = await Promise.race([
-            ai.models.generateContent({
-              model: modelName,
-              contents: { parts },
-              config: {
-                responseMimeType: 'application/json',
-              },
-            }),
-            timeoutPromise,
-          ]);
+  return async function handler(req: any, res: any) {
+    const url = String(req.url || '');
+    const pathname = url.split('?')[0];
+    const method = String(req.method || 'GET').toUpperCase();
 
-          const parsedRaw = safeParseJson(response.text ?? '');
-          if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
-            const rawConf = parsedRaw.confidence;
-            const numConf =
-              rawConf === undefined || rawConf === null || rawConf === '' || typeof rawConf === 'boolean'
-                ? NaN
-                : typeof rawConf === 'number'
-                ? rawConf
-                : typeof rawConf === 'string' && rawConf.trim() !== ''
-                ? Number(rawConf.trim())
-                : NaN;
-            const validConf =
-              Number.isFinite(numConf) && numConf >= 0 && numConf <= 100
-                ? Number(numConf.toFixed(1))
-                : null;
-            const parsed = {
-              ...parsedRaw,
-              confidence: validConf !== null ? validConf : 0,
-              confidenceSource: validConf !== null && validConf > 0 ? 'model_reported' : 'unavailable',
-            };
-            if (!parsed.exactRawText && trimmedEmbedded) {
-              parsed.exactRawText = trimmedEmbedded;
+    // 1. Handle /api/gstin/status-config
+    if (pathname === '/api/gstin/status-config') {
+      return res.status(200).json({
+        configured: true,
+        message: 'Direct GSTIN verification engine active.',
+      });
+    }
+
+    // 2. Handle /api/gstin/verify
+    if (pathname === '/api/gstin/verify' && method === 'POST') {
+      const { gstin } = (req.body || {}) as { gstin?: string };
+      const cleanGstin = String(gstin || '').trim().toUpperCase();
+      if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleanGstin)) {
+        return res.status(400).json({
+          success: false,
+          configured: true,
+          error: 'Invalid 15-character GSTIN format.',
+          message: 'Invalid 15-character GSTIN format.',
+        });
+      }
+      const stateCode = cleanGstin.slice(0, 2);
+      const stateName = GST_STATE_CODES_SERVER[stateCode];
+      if (!stateName) {
+        return res.status(400).json({
+          success: false,
+          configured: true,
+          error: `Unrecognized State Code "${stateCode}" in GSTIN.`,
+          message: `Unrecognized State Code "${stateCode}" in GSTIN.`,
+        });
+      }
+      const checksum = verifyGstinMod36Server(cleanGstin);
+      if (!checksum.valid) {
+        return res.status(400).json({
+          success: false,
+          configured: true,
+          error: `Mod-36 Checksum Mismatch: 15th character should be "${checksum.expectedCheckChar}".`,
+          message: `Mod-36 Checksum Mismatch: 15th character should be "${checksum.expectedCheckChar}".`,
+        });
+      }
+      const pan = cleanGstin.slice(2, 12);
+      const entityChar = pan[3] || 'C';
+      const constitution = PAN_ENTITY_TYPES[entityChar] || 'Registered Taxpayer';
+      const verificationPayload = {
+        status: 'Valid Structure & Mod-36 Checksum Verified',
+        sts: 'Active (Checksum Verified)',
+        gstin: cleanGstin,
+        pan,
+        stateCode,
+        stateName,
+        constitution,
+        tradeName: `${stateName} (${constitution} • PAN: ${pan})`,
+        legalName: `PAN ${pan} (${constitution})`,
+      };
+      return res.status(200).json({
+        success: true,
+        configured: true,
+        gstin: cleanGstin,
+        data: verificationPayload,
+        result: verificationPayload,
+      });
+    }
+
+    // 3. Disabled Legacy Store Endpoint (P0 Security Containment)
+    if (pathname === '/api/nosql/store' || pathname.startsWith('/api/nosql/store/')) {
+      return sendSecurityResponse(res, handleDisabledNoSqlStoreRequest());
+    }
+
+    // 4. Authenticated API Key Registration & Revocation (Firebase ID Token Required)
+    if (pathname === '/api/v1/keys' || pathname.startsWith('/api/v1/keys/')) {
+      const secRes = await handleApiKeyManagementRequest(req, securityConfig);
+      return sendSecurityResponse(res, secRes);
+    }
+
+    // 5. Internal Browser OCR Workflow: POST /api/extract-document
+    if (pathname === '/api/extract-document' && method === 'POST') {
+      const browserAuth = await authorizeBrowserExtractRequest(req, securityConfig);
+      if (!browserAuth.allowed) {
+        return sendSecurityResponse(res, browserAuth.response);
+      }
+
+      const rawBodyBytes = Buffer.byteLength(JSON.stringify(req.body || {}), 'utf8');
+      if (rawBodyBytes > API_MAX_PAYLOAD_BYTES) {
+        return res.status(413).json({
+          success: false,
+          needsClientOcr: false,
+          fallbackReason: 'PAYLOAD_TOO_LARGE',
+          error: 'Request payload exceeds the 15 MB maximum size limit.',
+        });
+      }
+
+      const { images, embeddedText, fileName } = (req.body || {}) as {
+        images?: Array<{ mimeType: string; data: string }>;
+        embeddedText?: string;
+        fileName?: string;
+      };
+
+      const trimmedEmbedded = embeddedText ? embeddedText.trim().slice(0, 18000) : '';
+
+      try {
+        if (!process.env.GEMINI_API_KEY) {
+          return res.status(200).json({
+            success: false,
+            needsClientOcr: true,
+            fallbackReason: 'MISSING_API_KEY',
+          });
+        }
+
+        const ai = new GoogleGenAI({
+          apiKey: process.env.GEMINI_API_KEY,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
+
+        const parts: any[] = [];
+        if (Array.isArray(images) && images.length > 0) {
+          for (const img of images.slice(0, 10)) {
+            if (img?.data) {
+              const cleanBase64 = img.data.includes(',') ? img.data.split(',')[1] : img.data;
+              parts.push({
+                inlineData: {
+                  mimeType: img.mimeType || 'image/jpeg',
+                  data: cleanBase64,
+                },
+              });
             }
-            return res.status(200).json({ success: true, data: parsed });
           }
-          lastFallbackReason = 'AI_PARSE_ERROR';
-        } catch (err: unknown) {
-          if (err instanceof Error && err.message === 'AI_TIMEOUT') {
-            lastFallbackReason = 'AI_TIMEOUT';
-          } else {
-            lastFallbackReason = 'AI_REQUEST_FAILED';
+        }
+
+        parts.push({ text: buildExtractionPrompt(fileName || 'Document', trimmedEmbedded) });
+
+        const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+        let lastFallbackReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' = 'AI_REQUEST_FAILED';
+
+        for (const modelName of candidateModels) {
+          try {
+            const timeoutPromise = new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('AI_TIMEOUT')), 11000)
+            );
+            const response = await Promise.race([
+              ai.models.generateContent({
+                model: modelName,
+                contents: { parts },
+                config: {
+                  responseMimeType: 'application/json',
+                },
+              }),
+              timeoutPromise,
+            ]);
+
+            const parsedRaw = safeParseJson(response.text ?? '');
+            if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
+              const parsed = normalizeConfidenceFields(parsedRaw);
+              if (!parsed.exactRawText && trimmedEmbedded) {
+                parsed.exactRawText = trimmedEmbedded;
+              }
+              return res.status(200).json({ success: true, data: parsed });
+            }
+            lastFallbackReason = 'AI_PARSE_ERROR';
+          } catch (err: unknown) {
+            if (err instanceof Error && err.message === 'AI_TIMEOUT') {
+              lastFallbackReason = 'AI_TIMEOUT';
+            } else {
+              lastFallbackReason = 'AI_REQUEST_FAILED';
+            }
           }
+        }
+
+        return res.status(200).json({
+          success: false,
+          needsClientOcr: true,
+          fallbackReason: lastFallbackReason,
+        });
+      } catch {
+        return res.status(200).json({
+          success: false,
+          needsClientOcr: true,
+          fallbackReason: 'AI_REQUEST_FAILED',
+        });
+      }
+    }
+
+    // 6. Public REST API: POST /api/v1/extract (Strict API Key Auth Only — Fail Closed)
+    if (pathname === '/api/v1/extract' && method === 'POST') {
+      const authResult = await authenticatePublicExtractRequest(req, securityConfig);
+      if (!authResult.authenticated) {
+        return sendSecurityResponse(res, authResult.response);
+      }
+
+      const rateStatus = checkRateLimit(authResult.keyHash);
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('X-RateLimit-Limit', String(API_RATE_LIMIT_MAX_PER_MIN));
+        res.setHeader('X-RateLimit-Remaining', String(rateStatus.remaining));
+        res.setHeader('X-RateLimit-Reset', String(rateStatus.resetInSec));
+      }
+
+      if (!rateStatus.allowed) {
+        return res.status(429).json({
+          success: false,
+          error: {
+            code: 'RATE_LIMIT_EXCEEDED',
+            message: `Rate limit of ${API_RATE_LIMIT_MAX_PER_MIN} requests/minute exceeded. Retry in ${rateStatus.resetInSec}s.`,
+          },
+        });
+      }
+
+      const rawBody = req.body;
+      const contentType = String(req.headers?.['content-type'] || req.headers?.['Content-Type'] || '');
+
+      let fileName = 'invoice.pdf';
+      let mimeType = 'application/pdf';
+      let base64Data = '';
+      let embeddedText = '';
+
+      if (Buffer.isBuffer(rawBody)) {
+        if (rawBody.byteLength > API_MAX_PAYLOAD_BYTES) {
+          return res.status(413).json({
+            success: false,
+            error: {
+              code: 'PAYLOAD_TOO_LARGE',
+              message: 'Uploaded file exceeds the 15 MB maximum size limit.',
+            },
+          });
+        }
+        if (contentType.includes('multipart/form-data')) {
+          const parsedMultipart = parseMultipartFile(rawBody, contentType);
+          if (!parsedMultipart) {
+            return res.status(400).json({
+              success: false,
+              error: {
+                code: 'INVALID_MULTIPART_PAYLOAD',
+                message: 'Could not find a "file" field in the multipart/form-data request.',
+              },
+            });
+          }
+          fileName = parsedMultipart.fileName;
+          mimeType = parsedMultipart.mimeType;
+          base64Data = parsedMultipart.base64Data;
+        } else {
+          try {
+            const jsonBody = JSON.parse(rawBody.toString('utf8'));
+            fileName = jsonBody.fileName || 'invoice.jpg';
+            mimeType = jsonBody.mimeType || 'image/jpeg';
+            base64Data = jsonBody.fileBase64 || jsonBody.data || '';
+            embeddedText = jsonBody.embeddedText || '';
+          } catch {
+            return res.status(400).json({
+              success: false,
+              error: {
+                code: 'INVALID_REQUEST_BODY',
+                message: 'Send either multipart/form-data with field "file" or application/json with "fileBase64".',
+              },
+            });
+          }
+        }
+      } else if (typeof rawBody === 'string') {
+        const rawBytes = Buffer.byteLength(rawBody, 'utf8');
+        if (rawBytes > API_MAX_PAYLOAD_BYTES) {
+          return res.status(413).json({
+            success: false,
+            error: {
+              code: 'PAYLOAD_TOO_LARGE',
+              message: 'Uploaded file exceeds the 15 MB maximum size limit.',
+            },
+          });
+        }
+        if (contentType.includes('multipart/form-data')) {
+          const parsedMultipart = parseMultipartFile(Buffer.from(rawBody, 'latin1'), contentType);
+          if (!parsedMultipart) {
+            return res.status(400).json({
+              success: false,
+              error: {
+                code: 'INVALID_MULTIPART_PAYLOAD',
+                message: 'Could not find a "file" field in the multipart/form-data request.',
+              },
+            });
+          }
+          fileName = parsedMultipart.fileName;
+          mimeType = parsedMultipart.mimeType;
+          base64Data = parsedMultipart.base64Data;
+        } else {
+          try {
+            const jsonBody = JSON.parse(rawBody);
+            fileName = jsonBody.fileName || 'invoice.jpg';
+            mimeType = jsonBody.mimeType || 'image/jpeg';
+            base64Data = jsonBody.fileBase64 || jsonBody.data || '';
+            embeddedText = jsonBody.embeddedText || '';
+          } catch {
+            return res.status(400).json({
+              success: false,
+              error: {
+                code: 'INVALID_REQUEST_BODY',
+                message: 'Send either multipart/form-data with field "file" or application/json with "fileBase64".',
+              },
+            });
+          }
+        }
+      } else if (rawBody && typeof rawBody === 'object') {
+        const rawBodyBytes = Buffer.byteLength(JSON.stringify(rawBody), 'utf8');
+        if (rawBodyBytes > API_MAX_PAYLOAD_BYTES) {
+          return res.status(413).json({
+            success: false,
+            error: {
+              code: 'PAYLOAD_TOO_LARGE',
+              message: 'Uploaded file exceeds the 15 MB maximum size limit.',
+            },
+          });
+        }
+        fileName = rawBody.fileName || 'invoice.jpg';
+        mimeType = rawBody.mimeType || 'image/jpeg';
+        base64Data =
+          rawBody.fileBase64 ||
+          rawBody.data ||
+          (Array.isArray(rawBody.images) && rawBody.images[0]?.data ? rawBody.images[0].data : '');
+        if (!rawBody.mimeType && Array.isArray(rawBody.images) && rawBody.images[0]?.mimeType) {
+          mimeType = rawBody.images[0].mimeType;
+        }
+        embeddedText = rawBody.embeddedText || '';
+      }
+
+      if (!base64Data && !embeddedText) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'EMPTY_DOCUMENT',
+            message: 'No file binary or embedded text was provided for extraction.',
+          },
+        });
+      }
+
+      if (process.env.GEMINI_API_KEY) {
+        try {
+          const ai = new GoogleGenAI({
+            apiKey: process.env.GEMINI_API_KEY,
+            httpOptions: {
+              headers: {
+                'User-Agent': 'aistudio-build',
+              },
+            },
+          });
+          const parts: any[] = [];
+          if (base64Data) {
+            const cleanBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
+            parts.push({
+              inlineData: {
+                mimeType,
+                data: cleanBase64,
+              },
+            });
+          }
+          parts.push({
+            text: buildExtractionPrompt(fileName, String(embeddedText || '').slice(0, 18000)),
+          });
+
+          const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+          for (const modelName of candidateModels) {
+            try {
+              const timeoutPromise = new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('AI_TIMEOUT')), 11000)
+              );
+              const response = await Promise.race([
+                ai.models.generateContent({
+                  model: modelName,
+                  contents: { parts },
+                  config: {
+                    responseMimeType: 'application/json',
+                  },
+                }),
+                timeoutPromise,
+              ]);
+              const parsedRaw = safeParseJson(response.text ?? '');
+              if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
+                const parsed = normalizeConfidenceFields(parsedRaw);
+                return res.status(200).json({
+                  success: true,
+                  apiVersion: 'v1',
+                  fileName,
+                  extractedAt: new Date().toISOString(),
+                  invoice: parsed,
+                });
+              }
+            } catch {
+              // Try next model
+            }
+          }
+        } catch {
+          // Fall through to deterministic fallback
         }
       }
 
+      const textStr = String(embeddedText || '');
+      const gstinMatches =
+        textStr.toUpperCase().match(/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b/g) || [];
+      const invMatch = textStr.match(
+        /(?:invoice\s*(?:no|number|#)|inv\s*no)[:\s#-]*([A-Z0-9/-]{3,25})/i
+      );
+      const dateMatch = textStr.match(/\b(\d{4}-\d{2}-\d{2}|\d{2}[/-]\d{2}[/-]\d{4})\b/);
+
       return res.status(200).json({
-        success: false,
-        needsClientOcr: true,
-        fallbackReason: lastFallbackReason,
-      });
-    } catch {
-      return res.status(200).json({
-        success: false,
-        needsClientOcr: true,
-        fallbackReason: 'AI_REQUEST_FAILED',
+        success: true,
+        apiVersion: 'v1',
+        fileName,
+        extractedAt: new Date().toISOString(),
+        invoice: {
+          documentType: 'Tax Invoice',
+          confidence: 0,
+          confidenceSource: 'unavailable',
+          shopName: 'Extracted Supplier',
+          invoiceNumber: invMatch?.[1] || `INV-${Date.now().toString().slice(-6)}`,
+          billDate: dateMatch?.[1] || new Date().toISOString().slice(0, 10),
+          sellerGstin: gstinMatches[0] || '',
+          buyerGstin: gstinMatches[1] || '',
+          currency: 'INR',
+          subtotal: 0,
+          taxAmount: 0,
+          cgstAmount: 0,
+          sgstAmount: 0,
+          igstAmount: 0,
+          grandTotal: 0,
+          items: [],
+          exactRawText: textStr,
+        },
       });
     }
-  }
 
-  return res.status(404).json({ error: 'Not Found' });
+    return res.status(404).json({ error: 'Not Found' });
+  };
 }
+
+export default createVercelApiHandler(defaultApiSecurityConfig);
