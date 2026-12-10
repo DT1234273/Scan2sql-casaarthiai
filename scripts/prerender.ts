@@ -108,8 +108,13 @@ function runPrerender() {
   }
 
   const baseTemplate = fs.readFileSync(distIndexPath, 'utf-8');
-  // Preserve unmodified template with <!--SSR_OUTLET--> for dynamic production server rendering
-  fs.writeFileSync(path.join(distDir, '_template.html'), baseTemplate, 'utf-8');
+  // Preserve unmodified template with <!--SSR_OUTLET--> outside public dist/ for Express production SSR
+  // so static hosts (e.g. Vercel outputDirectory: "dist") never publish /_template or /_template.html.
+  const ssrDir = path.join(rootDir, '.ssr');
+  fs.mkdirSync(ssrDir, { recursive: true });
+  fs.writeFileSync(path.join(ssrDir, '_template.html'), baseTemplate, 'utf-8');
+  // Ensure no stale internal template remains inside public dist/
+  fs.rmSync(path.join(distDir, '_template.html'), { force: true });
   const entries = getCanonicalSitemapEntries();
   const routesToPrerender = new Set<string>(['/']);
 

@@ -1,0 +1,91 @@
+name: CA Saarthi AI — Gemini Engineering Worker
+
+on:
+  schedule:
+    # Runs once daily at 02:30 UTC (08:00 IST) to stay well within Gemini API free-tier quotas.
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: 'Optional specific GitHub Issue number with the gemini-task label (leave blank for oldest eligible task)'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Run inspection, edits, and verification without pushing a branch or opening a Pull Request'
+        required: false
+        type: boolean
+        default: false
+
+# Deny-by-default permissions at workflow scope
+permissions: {}
+
+# Prevent concurrent worker runs from picking the same issue simultaneously
+concurrency:
+  group: gemini-worker-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  gemini-worker:
+    name: Process One Gemini Engineering Task
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Minimum required permissions: isolated feature branch push, PR creation, and issue reporting/labels
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+
+    steps:
+      - name: Checkout repository (main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify required secret is configured
+        env:
+          HAS_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+        run: |
+          if [ "${HAS_GEMINI_API_KEY}" != "true" ]; then
+            echo "::error::GEMINI_API_KEY repository secret is not configured. Add it in GitHub Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Configure Git bot identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Run Automated Gemini Engineering Worker
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GEMINI_WORKER_ALLOWED_AUTHORS: ${{ vars.GEMINI_WORKER_ALLOWED_AUTHORS }}
+          WORKER_REPORT_PATH: /tmp/gemini-worker-report.md
+        run: npx tsx scripts/gemini-worker/run-worker.ts
+
+      - name: Upload sanitized execution report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-worker-report-${{ github.run_id }}
+          path: /tmp/gemini-worker-report.md
+          if-no-files-found: ignore
+          retention-days: 14

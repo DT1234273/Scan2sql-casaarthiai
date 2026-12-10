@@ -871,6 +871,116 @@ export function createExpressApiApp(
   return app;
 }
 
+export function injectSeoPrerenderIntoHtml(rawHtml: string, rawUrl: string) {
+  const seo = getPrerenderedSeoHtml(rawUrl);
+  let html = rawHtml;
+  const isHindi = rawUrl.split('?')[0] === '/hi' || rawUrl.split('?')[0].startsWith('/hi/');
+  html = html.replace(/<html\s+lang="[^"]*"/i, `<html lang="${isHindi ? 'hi-IN' : 'en-IN'}"`);
+  html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${seo.title}</title>`);
+  html = html.replace(
+    /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="description" content="${seo.description.replace(/"/g, '&quot;')}" />`
+  );
+  html = html.replace(
+    /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="robots" content="${seo.robots}" />`
+  );
+  if (seo.canonicalUrl) {
+    html = html.replace(
+      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>(\s*<link\s+rel="alternate"\s+hreflang="[^"]*"\s+href="[^"]*"\s*\/?>)*/i,
+      `<link rel="canonical" href="${seo.canonicalUrl}" />${seo.hreflangHtml ? `\n    ${seo.hreflangHtml}` : ''}`
+    );
+    html = html.replace(
+      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:url" content="${seo.canonicalUrl}" />`
+    );
+  } else {
+    html = html.replace(
+      /\s*<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>(\s*<link\s+rel="alternate"\s+hreflang="[^"]*"\s+href="[^"]*"\s*\/?>)*/i,
+      ''
+    );
+    html = html.replace(/\s*<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, '');
+  }
+  html = html.replace(
+    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:title" content="${seo.title.replace(/"/g, '&quot;')}" />`
+  );
+  html = html.replace(
+    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:description" content="${seo.description.replace(/"/g, '&quot;')}" />`
+  );
+  html = html.replace(
+    /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="twitter:title" content="${seo.title.replace(/"/g, '&quot;')}" />`
+  );
+  html = html.replace(
+    /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="twitter:description" content="${seo.description.replace(/"/g, '&quot;')}" />`
+  );
+  html = html.replace(
+    /<script type="application\/ld\+json" id="ledgersutra-jsonld">[\s\S]*?<\/script>/i,
+    `<script type="application/ld+json" id="ledgersutra-jsonld">${seo.jsonLdString}</script>`
+  );
+  if (html.includes('<!--SSR_OUTLET-->')) {
+    html = html.replace('<!--SSR_OUTLET-->', seo.ssrBodyHtml);
+  } else {
+    html = html.replace(
+      /<div id="root">[\s\S]*<\/div>(\s*(?=<script|<\/body>))/i,
+      `<div id="root">${seo.ssrBodyHtml}</div>$1`
+    );
+  }
+  return { html, seo };
+}
+
+export function resolveExpressSsrTemplatePath(rootDir = process.cwd()): {
+  templatePath: string;
+  source: 'private_ssr_template' | 'dist_index_fallback' | 'missing';
+} {
+  const privateTemplatePath = path.resolve(rootDir, '.ssr', '_template.html');
+  if (fs.existsSync(privateTemplatePath)) {
+    return { templatePath: privateTemplatePath, source: 'private_ssr_template' };
+  }
+  const distIndexPath = path.resolve(rootDir, 'dist', 'index.html');
+  if (fs.existsSync(distIndexPath)) {
+    return { templatePath: distIndexPath, source: 'dist_index_fallback' };
+  }
+  return { templatePath: '', source: 'missing' };
+}
+
+export function mountProductionSsrRoutes(app: express.Express, rootDir = process.cwd()): void {
+  const distPath = path.resolve(rootDir, 'dist');
+  const staticMiddleware = express.static(distPath, { index: false });
+  app.use((req, res, next) => {
+    const lowerPath = (req.path || '').toLowerCase();
+    if (lowerPath === '/_template' || lowerPath === '/_template.html') {
+      next();
+      return;
+    }
+    staticMiddleware(req, res, next);
+  });
+  app.get('*', (req, res) => {
+    const url = req.originalUrl || req.path || '/';
+    const resolved = resolveExpressSsrTemplatePath(rootDir);
+    if (resolved.templatePath && fs.existsSync(resolved.templatePath)) {
+      const rawHtml = fs.readFileSync(resolved.templatePath, 'utf-8');
+      const { html: finalHtml, seo } = injectSeoPrerenderIntoHtml(rawHtml, url);
+      if (seo.statusCode === 301 && seo.redirectTo) {
+        res.redirect(301, seo.redirectTo);
+        return;
+      }
+      res
+        .status(seo.statusCode)
+        .set({
+          'Content-Type': 'text/html',
+          'X-Robots-Tag': seo.robots,
+        })
+        .end(finalHtml);
+    } else {
+      res.status(404).send('Not Found');
+    }
+  });
+}
+
 async function startServer() {
   const app = express();
 
@@ -944,67 +1054,6 @@ async function startServer() {
   // ---------------------------------------------------------------------------
   // 6. SSR / Prerendered HTML Injection + 301/410/404 Route Handling
   // ---------------------------------------------------------------------------
-  const injectSeoPrerenderIntoHtml = (rawHtml: string, rawUrl: string) => {
-    const seo = getPrerenderedSeoHtml(rawUrl);
-    let html = rawHtml;
-    const isHindi = rawUrl.split('?')[0] === '/hi' || rawUrl.split('?')[0].startsWith('/hi/');
-    html = html.replace(/<html\s+lang="[^"]*"/i, `<html lang="${isHindi ? 'hi-IN' : 'en-IN'}"`);
-    html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${seo.title}</title>`);
-    html = html.replace(
-      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="description" content="${seo.description.replace(/"/g, '&quot;')}" />`
-    );
-    html = html.replace(
-      /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="robots" content="${seo.robots}" />`
-    );
-    if (seo.canonicalUrl) {
-      html = html.replace(
-        /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>(\s*<link\s+rel="alternate"\s+hreflang="[^"]*"\s+href="[^"]*"\s*\/?>)*/i,
-        `<link rel="canonical" href="${seo.canonicalUrl}" />${seo.hreflangHtml ? `\n    ${seo.hreflangHtml}` : ''}`
-      );
-      html = html.replace(
-        /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
-        `<meta property="og:url" content="${seo.canonicalUrl}" />`
-      );
-    } else {
-      html = html.replace(
-        /\s*<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>(\s*<link\s+rel="alternate"\s+hreflang="[^"]*"\s+href="[^"]*"\s*\/?>)*/i,
-        ''
-      );
-      html = html.replace(/\s*<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, '');
-    }
-    html = html.replace(
-      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:title" content="${seo.title.replace(/"/g, '&quot;')}" />`
-    );
-    html = html.replace(
-      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:description" content="${seo.description.replace(/"/g, '&quot;')}" />`
-    );
-    html = html.replace(
-      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="twitter:title" content="${seo.title.replace(/"/g, '&quot;')}" />`
-    );
-    html = html.replace(
-      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="twitter:description" content="${seo.description.replace(/"/g, '&quot;')}" />`
-    );
-    html = html.replace(
-      /<script type="application\/ld\+json" id="ledgersutra-jsonld">[\s\S]*?<\/script>/i,
-      `<script type="application/ld+json" id="ledgersutra-jsonld">${seo.jsonLdString}</script>`
-    );
-    if (html.includes('<!--SSR_OUTLET-->')) {
-      html = html.replace('<!--SSR_OUTLET-->', seo.ssrBodyHtml);
-    } else {
-      html = html.replace(
-        /<div id="root">[\s\S]*?<\/div>\s*(?=<script)/i,
-        `<div id="root">${seo.ssrBodyHtml}</div>\n    `
-      );
-    }
-    return { html, seo };
-  };
-
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
@@ -1040,30 +1089,7 @@ async function startServer() {
       }
     });
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath, { index: false }));
-    app.get('*', (req, res) => {
-      const url = req.originalUrl || req.path || '/';
-      const templatePath = path.join(distPath, '_template.html');
-      const indexPath = fs.existsSync(templatePath) ? templatePath : path.join(distPath, 'index.html');
-      if (fs.existsSync(indexPath)) {
-        const rawHtml = fs.readFileSync(indexPath, 'utf-8');
-        const { html: finalHtml, seo } = injectSeoPrerenderIntoHtml(rawHtml, url);
-        if (seo.statusCode === 301 && seo.redirectTo) {
-          res.redirect(301, seo.redirectTo);
-          return;
-        }
-        res
-          .status(seo.statusCode)
-          .set({
-            'Content-Type': 'text/html',
-            'X-Robots-Tag': seo.robots,
-          })
-          .end(finalHtml);
-      } else {
-        res.status(404).send('Not Found');
-      }
-    });
+    mountProductionSsrRoutes(app, process.cwd());
   }
 
   app.listen(PORT, '0.0.0.0', () => {
