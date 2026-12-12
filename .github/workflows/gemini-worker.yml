@@ -1,9 +1,10 @@
 name: CA Saarthi AI — Gemini Engineering Worker
 
 on:
-  schedule:
-    # Runs once daily at 02:30 UTC (08:00 IST) to stay well within Gemini API free-tier quotas.
-    - cron: '30 2 * * *'
+  # Scheduled execution is intentionally DISABLED pending independent security review.
+  # Uncomment only after dry_run verification passes on GitHub Actions:
+  # schedule:
+  #   - cron: '30 2 * * *'
   workflow_dispatch:
     inputs:
       issue_number:
@@ -12,10 +13,10 @@ on:
         type: string
         default: ''
       dry_run:
-        description: 'Run inspection, edits, and verification without pushing a branch or opening a Pull Request'
+        description: 'Run isolated inspection, edits, and verification without pushing a branch or opening a Pull Request'
         required: false
         type: boolean
-        default: false
+        default: true
 
 # Deny-by-default permissions at workflow scope
 permissions: {}
@@ -26,18 +27,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  gemini-worker:
-    name: Process One Gemini Engineering Task
+  # ---------------------------------------------------------------------------
+  # JOB 1: PLAN (Has GEMINI_API_KEY & issues:write; NO contents:write; NEVER executes AI code)
+  # ---------------------------------------------------------------------------
+  plan:
+    name: 1. Inspect & Plan Validated Patch
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Minimum required permissions: isolated feature branch push, PR creation, and issue reporting/labels
+    timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
       issues: write
+    outputs:
+      has_patch: ${{ steps.run_plan.outputs.has_patch }}
 
     steps:
-      - name: Checkout repository (main)
+      - name: Checkout repository (main, no persisted credentials)
         uses: actions/checkout@v4
         with:
           ref: main
@@ -58,7 +63,7 @@ jobs:
             exit 1
           fi
 
-      - name: Install dependencies
+      - name: Install dependencies (clean main, zero AI edits)
         run: |
           if [ -f package-lock.json ]; then
             npm ci
@@ -66,12 +71,8 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Configure Git bot identity
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-      - name: Run Automated Gemini Engineering Worker
+      - name: Run Gemini Inspection & Full-File Validation (No Build/Test Execution)
+        id: run_plan
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -79,14 +80,195 @@ jobs:
           TARGET_ISSUE_NUMBER: ${{ inputs.issue_number }}
           DRY_RUN: ${{ inputs.dry_run }}
           GEMINI_WORKER_ALLOWED_AUTHORS: ${{ vars.GEMINI_WORKER_ALLOWED_AUTHORS }}
-          WORKER_REPORT_PATH: /tmp/gemini-worker-report.md
-        run: npx tsx scripts/gemini-worker/run-worker.ts
+          WORKER_BUNDLE_PATH: /tmp/gemini-worker-bundle.json
+          WORKER_REPORT_PATH: /tmp/gemini-worker-plan-report.md
+        run: npx tsx scripts/gemini-worker/run-worker.ts --phase=plan
 
-      - name: Upload sanitized execution report
+      - name: Upload validated patch bundle for isolated verification
+        if: steps.run_plan.outputs.has_patch == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-worker-bundle-${{ github.run_id }}
+          path: /tmp/gemini-worker-bundle.json
+          retention-days: 1
+
+      - name: Upload sanitized plan report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gemini-worker-report-${{ github.run_id }}
-          path: /tmp/gemini-worker-report.md
+          name: gemini-worker-plan-report-${{ github.run_id }}
+          path: /tmp/gemini-worker-plan-report.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # JOB 2: VERIFY (ZERO permissions, ZERO secrets, network-disabled :ro Docker sandbox)
+  # ---------------------------------------------------------------------------
+  verify:
+    name: 2. Isolated Verification (Zero Secrets, No Network)
+    needs: plan
+    if: needs.plan.outputs.has_patch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+
+    steps:
+      - name: Checkout repository (main, no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies & build offline sandbox image BEFORE applying AI edits
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+          docker build --pull -t gemini-verify-sandbox:local - <<'EOF'
+          FROM node:22-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+          EOF
+
+      - name: Download validated patch bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: gemini-worker-bundle-${{ github.run_id }}
+          path: /tmp
+
+      - name: Apply validated edits and capture pre-patch SHA-256 snapshot
+        env:
+          WORKER_BUNDLE_PATH: /tmp/gemini-worker-bundle.json
+          WORKER_SNAPSHOT_PATH: /tmp/gemini-worker-pre-snapshot.json
+        run: npx tsx scripts/gemini-worker/run-worker.ts --phase=apply-only
+
+      - name: Execute lint, build, and trusted tests inside network-disabled read-only container
+        run: |
+          mkdir -p /tmp/gemini-verify-out dist .ssr
+          docker run --rm \
+            --network=none \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --read-only \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e npm_config_cache=/tmp/.npm \
+            -e NODE_ENV=test \
+            -e CI=true \
+            -e GEMINI_WORKER_SANDBOX=1 \
+            -e WORKER_BUNDLE_PATH=/bundle/gemini-worker-bundle.json \
+            -e WORKER_VERIFY_RESULT_PATH=/verify-out/verify-result.json \
+            -v "$PWD:/workspace:ro" \
+            -v "/tmp/gemini-worker-bundle.json:/bundle/gemini-worker-bundle.json:ro" \
+            -v "/tmp/gemini-verify-out:/verify-out:rw" \
+            --tmpfs /workspace/dist:rw,noexec,nosuid,nodev,mode=1777,size=256m \
+            --tmpfs /workspace/.ssr:rw,noexec,nosuid,nodev,mode=1777,size=32m \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=256m \
+            -w /workspace \
+            gemini-verify-sandbox:local \
+            ./node_modules/.bin/tsx scripts/gemini-worker/run-worker.ts --phase=verify-inside-sandbox
+
+      - name: Verify host workspace integrity after sandbox exit
+        env:
+          WORKER_BUNDLE_PATH: /tmp/gemini-worker-bundle.json
+          WORKER_SNAPSHOT_PATH: /tmp/gemini-worker-pre-snapshot.json
+          WORKER_VERIFY_RESULT_PATH: /tmp/gemini-verify-out/verify-result.json
+          WORKER_REPORT_PATH: /tmp/gemini-worker-verify-report.md
+        run: npx tsx scripts/gemini-worker/run-worker.ts --phase=verify-postcheck
+
+      - name: Upload verification result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-worker-verify-result-${{ github.run_id }}
+          path: /tmp/gemini-verify-out/verify-result.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Upload sanitized verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-worker-verify-report-${{ github.run_id }}
+          path: /tmp/gemini-worker-verify-report.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # JOB 3: PUBLISH (NO GEMINI_API_KEY; NEVER executes AI code; verifies staged blobs before commit)
+  # ---------------------------------------------------------------------------
+  publish:
+    name: 3. Verify Staged Diff & Open Pull Request
+    needs: [plan, verify]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.has_patch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+
+    steps:
+      - name: Checkout clean repository (main, no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (clean main)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Download validated bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: gemini-worker-bundle-${{ github.run_id }}
+          path: /tmp
+
+      - name: Download verification result (if produced)
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: gemini-worker-verify-result-${{ github.run_id }}
+          path: /tmp/gemini-verify-out
+
+      - name: Configure Git bot identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Re-apply validated patch, verify staged Git blobs, and publish PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERIFY_JOB_RESULT: ${{ needs.verify.result }}
+          WORKER_BUNDLE_PATH: /tmp/gemini-worker-bundle.json
+          WORKER_VERIFY_RESULT_PATH: /tmp/gemini-verify-out/verify-result.json
+          WORKER_REPORT_PATH: /tmp/gemini-worker-publish-report.md
+        run: npx tsx scripts/gemini-worker/run-worker.ts --phase=publish
+
+      - name: Upload sanitized publish report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-worker-publish-report-${{ github.run_id }}
+          path: /tmp/gemini-worker-publish-report.md
           if-no-files-found: ignore
           retention-days: 14

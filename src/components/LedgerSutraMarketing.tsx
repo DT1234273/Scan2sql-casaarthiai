@@ -1338,12 +1338,12 @@ export const LedgerSutraHomepageSections: React.FC<{
           <div className="space-y-1">
             <div className="text-xs font-medium text-[var(--text-muted)]">
               {isHindi
-                ? 'इंटरैक्टिव एक्सट्रैक्शन सैंडबॉक्स · लॉगिन आवश्यक नहीं · '
-                : 'Interactive Extraction Sandbox · No Login Required · '}
+                ? 'इंटरैक्टिव एक्सट्रैक्शन डेमो · लॉगिन आवश्यक नहीं · '
+                : 'Interactive Extraction Demo · No Login Required · '}
               <span className="font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
                 {isHindi
-                  ? `आज 3 में से ${Math.max(0, 3 - scansUsedToday)} कस्टम डेमो स्कैन शेष`
-                  : `${Math.max(0, 3 - scansUsedToday)} of 3 custom demo scans remaining today`}
+                  ? `आज 3 में से ${Math.max(0, 3 - scansUsedToday)} सर्वर-नियंत्रित क्लाउड डेमो स्कैन शेष`
+                  : `${Math.max(0, 3 - scansUsedToday)} of 3 cloud demo scans remaining today (server-enforced)`}
               </span>
             </div>
             <h2 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-[var(--text-main)]">
@@ -1351,6 +1351,11 @@ export const LedgerSutraHomepageSections: React.FC<{
                 ? 'GST इनवॉइस एक्सट्रैक्शन, TallyPrime XML और JSON का लाइव निरीक्षण करें'
                 : 'Inspect GST Invoice Extraction, TallyPrime XML & JSON Live'}
             </h2>
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed max-w-2xl">
+              {isHindi
+                ? 'गेस्ट क्लाउड डेमो अल्पकालिक (5-मिनट) सर्वर-हस्ताक्षरित टोकन और सर्वर-साइड कोटा (प्रतिदिन 3 क्लाउड स्कैन, 2 अनुरोध/मिनट, 4 MB / 1 इमेज) का उपयोग करता है; कोटा पूरा होने या क्लाउड डेमो अनुपलब्ध होने पर लोकल ब्राउज़र OCR अपने आप चलता है। साइन-इन उपयोगकर्ताओं को 15 MB / 10 पेज और 30 अनुरोध/मिनट मिलते हैं, जबकि REST API (/api/v1/extract) अलग सक्रिय API कुंजी (30 अनुरोध/मिनट) का उपयोग करता है।'
+                : 'Guest cloud demo uses a short-lived (5-minute) server-signed token with server-side quota enforcement (3 cloud scans/day, 2 req/min, 4 MB / 1 image); local browser OCR runs automatically if the quota is reached or cloud demo is unavailable. Signed-in accounts support up to 15 MB / 10 pages and 30 req/min per account; REST API (/api/v1/extract) authenticates separately with an active API key (30 req/min).'}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3867,7 +3872,7 @@ export const LedgerSutraRouteView: React.FC<{
             Security &amp; Data Isolation for Client Records
           </h1>
           <p className="text-sm text-[var(--text-muted)] leading-relaxed max-w-3xl">
-            We document only the technical security controls, OCR data flows, and database access rules that are implemented and active in the {BRAND_NAME} codebase (<code className="font-mono">firestore.rules</code>, <code className="font-mono">server.ts</code>, <code className="font-mono">api/index.ts</code>, and <code className="font-mono">src/firebase.ts</code>).
+            We document only the technical security controls, OCR data flows, and database access rules that are implemented and active in the {BRAND_NAME} codebase (<code className="font-mono">firestore.rules</code>, <code className="font-mono">server.ts</code>, <code className="font-mono">api/index.ts</code>, <code className="font-mono">src/server/ocrSecurity.ts</code>, <code className="font-mono">src/server/apiSecurity.ts</code>, and <code className="font-mono">src/firebase.ts</code>).
           </p>
         </div>
 
@@ -4195,7 +4200,7 @@ export const LedgerSutraRouteView: React.FC<{
             <div className="space-y-1.5">
               <div className="font-bold text-[var(--text-main)]">Starter / Trial (₹0 / month)</div>
               <p className="text-[var(--text-muted)] leading-relaxed">
-                Includes 3 built-in GST sample invoices plus up to 3 custom file scans per browser per day without login, single and batch workspace uploads (subject to the pipeline technical maximum of up to 10 pages per PDF and 20 MB per file; 11+ page PDFs are rejected without silent truncation), and live workspace evaluation of TallyPrime XML and Excel (.xlsx) output.
+                Includes 3 built-in GST sample invoices plus up to 3 server-enforced guest cloud demo scans per day without login (2 requests/minute, 4 MB max payload, and 1 image per request using a short-lived 5-minute server-signed demo token; falls back automatically to local in-browser OCR when quota is reached or cloud demo infrastructure is unavailable). Signed-in workspace uploads allow up to 15 MB per cloud OCR request, up to 10 pages per PDF (20 MB client upload guard; 11+ page PDFs are rejected without silent truncation), and 30 requests/minute per account, with live TallyPrime XML and Excel (.xlsx) evaluation.
               </p>
             </div>
             <div className="space-y-1.5">

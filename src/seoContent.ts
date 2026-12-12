@@ -1878,7 +1878,7 @@ export const PRACTICE_PRICING_PLANS: PracticePricingPlanSpec[] = [
     ctaLabel: 'Start Free Trial in Workspace',
     ctaHref: '/app',
     features: [
-      '3 no-login demo scans/day per browser + 3 sample invoices',
+      'Up to 3 server-enforced guest cloud demo scans/day (2 req/min, 4 MB, 1 image; short-lived token) + local browser OCR fallback & 3 sample invoices',
       'Single & batch invoice upload queue (up to 10 pages/PDF technical limit)',
       'TallyPrime XML & Excel (.xlsx) export',
       'Client-wise GSTIN workspace profile for workflow evaluation',
@@ -1932,7 +1932,7 @@ export const PRACTICE_PRICING_PLANS_HI: PracticePricingPlanSpec[] = [
     ctaLabel: 'वर्कस्पेस में मुफ़्त ट्रायल शुरू करें',
     ctaHref: '/app',
     features: [
-      'प्रतिदिन 3 बिना-लॉगिन डेमो स्कैन + 3 सैंपल इनवॉइस',
+      'प्रतिदिन 3 सर्वर-नियंत्रित गेस्ट क्लाउड डेमो स्कैन (2 अनुरोध/मिनट, 4 MB, 1 इमेज; अल्पकालिक टोकन) + लोकल ब्राउज़र OCR फ़ॉलबैक और 3 सैंपल इनवॉइस',
       'सिंगल और बैच अपलोड क्यू (प्रति PDF 10 पेज तक तकनीकी सीमा)',
       'TallyPrime XML और Excel (.xlsx) एक्सपोर्ट',
       'वर्कफ़्लो मूल्यांकन के लिए क्लाइंट-वाइज़ GSTIN वर्कस्पेस',
@@ -2161,19 +2161,20 @@ export const SECURITY_ARCHITECTURE_SECTIONS: Array<{
   {
     title: '1. Authentication & Session Architecture',
     paragraphs: [
-      'CA Saarthi AI supports Google Sign-In via Firebase Authentication (GoogleAuthProvider) as well as scoped CA Practice Workspace sessions for custom-domain and instant practice workflows. Plaintext user passwords are never created, transmitted, or stored by CA Saarthi AI.',
+      'CA Saarthi AI supports Google Sign-In via Firebase Authentication (GoogleAuthProvider) as well as scoped CA Practice Workspace sessions. Plaintext user passwords are never created, transmitted, or stored by CA Saarthi AI.',
       'When authenticated with Firebase Google Sign-In, every request to Cloud Firestore carries the user’s cryptographic Firebase ID token, and security rules verify request.auth != null, request.auth.token.email_verified == true, and request.auth.uid == userId.',
+      'Cloud OCR endpoints enforce explicit server-side authentication and never treat browser headers (Origin, Referer, Sec-Fetch-Site, cookies, or custom client markers) as proof of identity. Browser calls to POST /api/extract-document require either a cryptographically verified Firebase Auth RS256 ID token (Authorization: Bearer <idToken>) or a short-lived (5-minute) server-signed guest demo token (X-CA-Saarthi-Demo-Token, issued by POST /api/demo/token and stored strictly in browser memory—never in localStorage, sessionStorage, or cookies). Unauthenticated calls are rejected with HTTP 401. Public REST API requests to POST /api/v1/extract strictly require an active API key (Authorization: Bearer <key> or x-api-key) with no unauthenticated or fallback key mode; missing or invalid keys return HTTP 403, and public API keys (ls_live_...) are rejected on /api/extract-document with HTTP 403.',
     ],
   },
   {
     title: '2. Distinction Between Cloud AI OCR, Local Browser OCR Fallback & Persistent Storage',
     paragraphs: [
-      'We maintain a strict, transparent distinction between how uploaded document files are processed during OCR and how extracted accounting records are stored in your workspace:',
+      'We maintain a strict, transparent distinction between how uploaded document files are processed during OCR, how guest/user quotas fail closed, and how extracted accounting records are stored in your workspace:',
     ],
     bullets: [
-      'In-Memory Cloud OCR Processing (/api/extract-document & /api/v1/extract): When the server is configured with a Gemini API key (GEMINI_API_KEY), rendered page images (up to 10 pages per PDF, processed sequentially one page at a time) and extracted PDF text layers (up to 18,000 characters) are transmitted over HTTPS to the Google Gemini API (@google/genai) to extract structured JSON. The application server processes the file buffer in memory and does not write uploaded PDF/JPG binary files to server disk.',
-      'Local Browser OCR Fallback (PDF.js + Tesseract.js): When cloud extraction is unavailable, times out (25-second per-page client request timeout), or when local re-scanning is triggered, OCR runs directly inside your browser using PDF.js coordinate extraction and a client-side Tesseract.js (eng+hin) WebAssembly worker.',
-      'Persistent Workspace Storage (Firestore & Browser Storage): While raw uploaded binary files are not stored in a cloud file bucket, the extracted structured invoice records (Supplier Name, GSTIN, Invoice Number, Dates, Tax Amounts, Line Items, Audit Trail) and verbatim OCR text transcript (rawText / extractedText) ARE persistently stored in Google Cloud Firestore (when signed in) and in browser localStorage so your purchase register remains available across sessions until you delete it.',
+      'In-Memory Cloud OCR Processing & Tier Limits (/api/extract-document & /api/v1/extract): Signed-in workspace requests (Firebase ID token) allow up to 15 MB per request, up to 10 pages/images per call, 30 requests/minute per account, and up to 3 concurrent OCR requests per user per server instance. Unauthenticated guest cloud demo requests (short-lived 5-minute server-signed token bound to a one-way hashed network identifier) are strictly bounded to 4 MB per request, 1 image per request, 2 requests/minute, 3 cloud demo scans/day enforced server-side in durable quota storage, and up to 2 concurrent guest requests per instance. Public REST API requests (POST /api/v1/extract) require an active API key and enforce 30 requests/minute per key hash and a 15 MB max payload. In all modes, the server holds the upload buffer in memory only for the duration of the extraction request and does not write raw PDF or image binaries to server disk.',
+      'Fail-Closed Quota Controls & Local Browser OCR Fallback (PDF.js + Tesseract.js): Guest cloud OCR fails closed with HTTP 503 if durable server-side quota storage or token-signing configuration is unavailable, and returns HTTP 429 when the server-side daily (3/day) or per-minute (2/min) quota is exceeded. In either case—or when cloud extraction times out (25-second per-page client timeout) or local re-scanning is selected—OCR falls back automatically inside your browser using PDF.js coordinate extraction and a client-side Tesseract.js (eng+hin) WebAssembly worker.',
+      'Persistent Workspace Storage (Firestore & Browser Storage): While temporary uploaded binary files are never stored on server disk or in a cloud file bucket, the extracted structured invoice records (Supplier Name, GSTIN, Invoice Number, Dates, Tax Amounts, Line Items, Audit Trail) and verbatim OCR text transcript (rawText / extractedText) ARE persistently stored in Google Cloud Firestore (when signed in) and in browser localStorage so your purchase register remains available across sessions until you delete it. The legacy /api/nosql/store endpoint is permanently disabled (HTTP 410).',
     ],
   },
   {
@@ -2198,7 +2199,7 @@ export const SECURITY_ARCHITECTURE_SECTIONS: Array<{
     title: '5. Encryption in Transit & SHA-256 API Key Hashing',
     paragraphs: [
       'All network communication between the browser, www.casaarthiai.in, Firebase Authentication, Cloud Firestore, and the Gemini API is encrypted in transit using HTTPS/TLS.',
-      'When you generate a developer API key (ls_live_...) in the QA & API tab, the plaintext key is displayed once and hashed in the browser using Web Crypto SHA-256. Only the 64-character hexadecimal SHA-256 hash and key prefix are stored in Firestore and the server key registry.',
+      'When you generate a developer API key (ls_live_...) in the QA & API tab, the plaintext key is displayed once and hashed in the browser using Web Crypto SHA-256. Only the 64-character hexadecimal SHA-256 hash and key prefix are stored in Firestore and the durable server-side key registry. API key registration and revocation (/api/v1/keys/*) require a verified Firebase ID token with a verified email address, reject cross-user operations (HTTP 403), and fail closed (HTTP 503) without falling back to local or /tmp JSON files if durable server-side key storage is unconfigured.',
     ],
   },
   {
@@ -2227,30 +2228,31 @@ export const PRIVACY_POLICY_SECTIONS: Array<{
       'Depending on whether you use CA Saarthi AI in guest mode or signed-in workspace mode, the application processes and stores the following categories of data:',
     ],
     bullets: [
-      'Account Profile Data: When you sign in via Google OAuth or CA Practice Sign-In, we store your user ID (uid), email address, display name, profile photo URL (if provided by Google), selected user mode (normal_user or ca_mode), firm role, and column preferences.',
+      'Account Profile Data: When you sign in via Google OAuth (Firebase Authentication), we store your user ID (uid), email address, display name, profile photo URL (if provided by Google), selected user mode (normal_user or ca_mode), firm role, and column preferences.',
       'Client Workspace Metadata: Client legal/trade name, 15-digit GSTIN, 10-character PAN, financial year (e.g., 2026-27), and optional notes created in the Clients & Team tab.',
       'Extracted Invoice & Document Records: Structured fields extracted from uploaded bills (supplier/buyer names and GSTINs, invoice number, dates, HSN/SAC line items, tax amounts, bank details, IRN/e-Way Bill numbers, approval status, audit trail) and the verbatim extracted text transcript (rawText / extractedText).',
       'Tally, Team & API Configuration: Per-client TallyPrime ledger names, invited team member records (name, email, role, assigned client IDs), and SHA-256 hashes of generated API keys.',
-      'Browser LocalStorage State: Theme preference, accent color, daily free demo scan counter, and local workspace cache (ledgersutra_bills_v4, ledgersutra_documents_v4, ledgersutra_clients_v4) so your work persists across page reloads.',
+      'Browser LocalStorage State: Theme preference, accent color, selected user mode, column preferences, local workspace records/cache (ledgersutra_bills_v4, ledgersutra_documents_v4, ledgersutra_clients_v4, ledgersutra_tally_settings_v4), and a client-side UI display count (ledgersutra_demo_scans_YYYY-MM-DD) for the homepage demo widget. Browser LocalStorage is NOT the authoritative guest quota control, and short-lived guest demo tokens are held strictly in browser memory (never written to localStorage, sessionStorage, or cookies).',
+      'Server-Side Guest Quota Accounting: Unauthenticated guest cloud OCR quotas (3 cloud demo scans/day and 2 requests/minute) are enforced server-side using a keyed one-way hash of the client network address in durable server-side quota storage. Raw IP addresses are not stored in quota counters or privacy-safe operational telemetry.',
     ],
   },
   {
     title: '3. How Uploaded Invoice Files Are Processed (Cloud OCR vs. Local Fallback)',
     paragraphs: [
       'When you upload a PDF or image invoice for extraction, the binary file is read in your browser to render page previews and extract any embedded PDF text layer.',
-      'If cloud AI extraction is active on the server (/api/extract-document or /api/v1/extract), rendered page images (up to 10 pages per PDF, processed page by page) and extracted text are sent over HTTPS to the server, which forwards them to the Google Gemini API (@google/genai) and returns structured JSON. The server holds the upload buffer in memory only for the duration of the extraction request and does not store the raw PDF or image file on disk.',
-      'If cloud AI extraction is unavailable or you use client-side re-scanning, OCR runs locally inside your browser using PDF.js and Tesseract.js (eng+hin) without transmitting the image to an external OCR API.',
+      'For signed-in users (/api/extract-document with a verified Firebase ID token, up to 15 MB per request and up to 10 pages per PDF processed sequentially) and public REST API callers (POST /api/v1/extract with an active API key, up to 15 MB per request), rendered page images and extracted text are transmitted over HTTPS to the server, which forwards them to the Google Gemini API (@google/genai) and returns structured JSON. The server holds the temporary upload buffer in memory only for the duration of the extraction request and does not store the raw PDF or image file on server disk or in a cloud file bucket.',
+      'For unauthenticated guest demos, cloud OCR requires a short-lived (5-minute) server-signed demo token (POST /api/demo/token) and is capped at 4 MB and 1 image per request with server-side quota enforcement (3 cloud demo scans/day and 2 requests/minute). Guest cloud OCR fails closed (HTTP 503) if durable server-side quota storage or token-signing configuration is unavailable, and returns HTTP 429 when the quota is reached. Whenever cloud OCR is unavailable, quota-limited, or local re-scanning is triggered, OCR runs locally inside your browser using PDF.js and Tesseract.js (eng+hin) without sending the image to an external OCR API.',
     ],
   },
   {
     title: '4. Where Extracted Data Is Stored',
     paragraphs: [
-      'Unlike the temporary binary file stream used during OCR, the resulting structured invoice data and verbatim text transcript are saved to your workspace so you can review, reconcile GSTR-2B, and export Tally XML or Excel files:',
+      'We distinguish temporary uploaded document files from saved workspace records: raw uploaded PDF/image binaries are ephemeral and discarded after extraction completes, whereas the resulting structured invoice records and verbatim text transcripts are persistently saved to your workspace so you can review, reconcile GSTR-2B, and export Tally XML or Excel files until you delete them:',
     ],
     bullets: [
-      'Signed-In Cloud Workspace: Stored in Google Cloud Firestore under /users/{uid}/clients/{clientId}/bills and /documents, protected by per-user ownership rules.',
-      'Browser LocalStorage: Cached locally in your browser storage for offline resilience and guest sessions.',
-      'Server Workspace Store (/api/nosql/store): In guest sessions and for API key hash lookup, the server maintains a JSON store (nosql_store.json or /tmp/nosql_store.json in serverless environments).',
+      'Signed-In Cloud Workspace (Google Cloud Firestore): Saved under /users/{uid}/clients/{clientId}/bills and /documents, protected by Firebase Authentication and per-user ownership and RBAC rules in firestore.rules.',
+      'Browser LocalStorage (Guest & Offline Persistence): Guest workspace bills, documents, client profiles, and settings are stored locally in your browser’s localStorage so your work persists across page reloads without uploading guest registers to a server database.',
+      'No Legacy Server JSON Store: The legacy /api/nosql/store endpoint is permanently disabled (HTTP 410). Public REST API key verification requires a configured durable server-side key store and fails closed (HTTP 503) rather than falling back to local or /tmp JSON files.',
     ],
   },
   {
@@ -2390,7 +2392,8 @@ export const API_DOCS_SPEC = {
     {
       method: 'POST',
       path: '/api/v1/extract',
-      summary: 'Extract structured GST invoice header fields, tax breakups, line items, and verbatim text from a PDF or image.',
+      summary:
+        'Extract structured GST invoice header fields, tax breakups, line items, and verbatim text from a PDF or image. Strictly requires an active API key in Authorization: Bearer <key> or x-api-key (missing/invalid keys return HTTP 403; fails closed with HTTP 503 if durable key storage is unavailable).',
     },
     {
       method: 'POST',
@@ -2400,7 +2403,8 @@ export const API_DOCS_SPEC = {
     {
       method: 'POST',
       path: '/api/v1/keys/register',
-      summary: 'Register or revoke a 64-character SHA-256 API key hash generated in the workspace QA & API tab.',
+      summary:
+        'Register or revoke a 64-character SHA-256 API key hash via /api/v1/keys/* (POST/DELETE). Requires a verified Firebase ID token (Authorization: Bearer <idToken>) with a verified email address; fails closed with HTTP 503 if durable server-side key storage is unconfigured.',
     },
     {
       method: 'GET',
@@ -2409,9 +2413,9 @@ export const API_DOCS_SPEC = {
     },
   ],
   authDescription:
-    'Pass your API key in the Authorization: Bearer <api_key> header or the x-api-key: <api_key> header. Keys are generated in the Workspace > QA & API tab (prefixed with ls_live_) and hashed in the browser using SHA-256 before storage. For quick sandbox testing, if no header is supplied, the endpoint falls back to its built-in default sandbox key.',
+    'Public REST API (POST /api/v1/extract): Strictly requires an active API key supplied in the Authorization: Bearer <api_key> header or the x-api-key: <api_key> header. Keys are generated in Workspace > QA & API (prefixed with ls_live_), hashed in the browser using SHA-256, and verified server-side against durable key storage. Unauthenticated requests are never accepted or routed to a fallback key: missing, invalid, or revoked keys are rejected with HTTP 403 (INVALID_OR_REVOKED_API_KEY), and if durable server-side key storage is unconfigured or unreachable, the endpoint fails closed with HTTP 503 (PUBLIC_API_KEY_STORE_UNAVAILABLE). Browser OCR is authenticated separately on POST /api/extract-document using either a verified Firebase ID token (signed-in users) or a short-lived 5-minute server-signed guest demo token (X-CA-Saarthi-Demo-Token from POST /api/demo/token, stored in browser memory only); sending an ls_live_ API key to /api/extract-document returns HTTP 403 (USE_PUBLIC_REST_ENDPOINT).',
   limitsDescription:
-    'Rate Limit: 30 requests per minute per API key hash (tracked via an in-memory sliding window; responses include X-RateLimit-Limit, X-RateLimit-Remaining, and X-RateLimit-Reset headers). Maximum Request Payload: 15 MB (15,728,640 bytes).',
+    'Public REST API (POST /api/v1/extract): 30 requests per minute per API key hash (tracked in a 60-second per-instance window; responses include X-RateLimit-Limit, X-RateLimit-Remaining, and X-RateLimit-Reset headers) and 15 MB (15,728,640 bytes) maximum request payload. Separate browser OCR limits apply on POST /api/extract-document: signed-in Firebase users allow up to 15 MB, up to 10 images/call, 30 requests/minute per account, and 3 concurrent requests/instance; guest demo tokens (5-minute validity) enforce 4 MB max payload, 1 image/request, 2 requests/minute, 3 cloud demo scans/day server-side per hashed network address, and 2 concurrent guest requests/instance, falling back to local browser OCR when quota is reached (429) or cloud demo infrastructure is unavailable (503).',
   errorCodes: [
     {
       status: 400,
@@ -2421,7 +2425,8 @@ export const API_DOCS_SPEC = {
     {
       status: 403,
       code: 'INVALID_OR_REVOKED_API_KEY',
-      description: 'The SHA-256 hash of the provided API key does not match an active key in the registry or has been revoked.',
+      description:
+        'No API key was supplied in Authorization: Bearer <key> or x-api-key, or the SHA-256 hash of the provided API key does not match an active key in durable storage (invalid, revoked, or deleted).',
     },
     {
       status: 413,
@@ -2432,6 +2437,12 @@ export const API_DOCS_SPEC = {
       status: 429,
       code: 'RATE_LIMIT_EXCEEDED',
       description: 'More than 30 requests were sent within a 60-second window for the same API key hash.',
+    },
+    {
+      status: 503,
+      code: 'PUBLIC_API_KEY_STORE_UNAVAILABLE',
+      description:
+        'Fail-closed response returned when durable server-side API key verification storage is not configured or temporarily unreachable.',
     },
   ],
 };
@@ -2660,7 +2671,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         </section>
         <section>
           <h2>How Plan Differences Work in Practice</h2>
-          <p><strong>Starter / Trial (₹0 / month):</strong> Includes 3 built-in GST sample invoices plus up to 3 custom file scans per browser per day without login, single and batch workspace uploads (subject to the pipeline technical maximum of up to 10 pages per PDF and 20 MB per file; 11+ page PDFs are rejected without silent truncation), 15-digit GSTIN Mod-36 checksum validation, and exports to <a href="/gst-invoice-to-tally">TallyPrime XML</a> and <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>.</p>
+          <p><strong>Starter / Trial (₹0 / month):</strong> Includes 3 built-in GST sample invoices plus up to 3 server-enforced guest cloud demo scans per day without login (2 requests/minute, 4 MB max payload, and 1 image per request using a short-lived 5-minute server-signed demo token; if the daily quota is reached or cloud demo infrastructure is unavailable, scans fall back automatically to local in-browser OCR). Signed-in workspace sessions increase cloud OCR limits to 15 MB per request, up to 10 pages per PDF (20 MB client upload guard; 11+ page PDFs are rejected without silent truncation), and 30 requests/minute per account, with exports to <a href="/gst-invoice-to-tally">TallyPrime XML</a> and <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>. Programmatic <a href="/api-docs">POST /api/v1/extract</a> calls authenticate separately with an active API key (30 requests/minute per key, 15 MB max payload).</p>
           <p><strong>CA Practice Pro (₹1,499 / month):</strong> Designed for solo CAs and GST practitioners managing multiple monthly retainer clients, adding client-wise GSTIN workspace separation, the 6-status <a href="/gstr-2b-reconciliation-excel">GSTR-2B JSON &amp; Excel Reconciliation</a> engine (7-sheet workbook), Zoho Books CSV and Busy Accounting Excel exports, and extended e-Invoice IRN, e-Way Bill, bank IFSC, and Bill of Entry field extraction.</p>
           <p><strong>Firm / Enterprise (₹3,999 / month):</strong> Built for multi-partner CA firms needing firm-wide multi-client workspaces, role-based team access (Owner/CA, Reviewer, and Staff roles), maker-checker bill approval workflows with audit trails, and programmatic access to <a href="/api-docs">POST /api/v1/extract</a> (enforced rate limit: 30 requests/minute per API key hash and 15 MB maximum payload). Commercial billing and firm pilot onboarding are configured via <a href="/contact">Contact &amp; Book a Demo</a>.</p>
           <p>Explore <a href="/features">all implemented GST practice features</a>, review our <a href="/security">Security &amp; Data Isolation architecture</a>, or <a href="/contact">Contact us to book a CA firm pilot walkthrough</a>.</p>
@@ -3075,6 +3086,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
             <ul>${plan.features.map((f) => `<li>${escapeHtmlAttr(f)}</li>`).join('')}</ul>
           </article>`
           ).join('\n          ')}
+          <p>Guest cloud demo OCR uses a short-lived (5-minute) server-signed token with server-side daily quota enforcement (up to 3 cloud demo scans/day, 2 requests/minute, 4 MB and 1 image per request) and falls back automatically to local browser OCR if the quota is reached or cloud demo infrastructure is unavailable. Signed-in accounts support up to 15 MB, 10 pages per PDF, and 30 requests/minute per account; programmatic <a href="/api-docs">POST /api/v1/extract</a> calls require an active API key (30 requests/minute per key, 15 MB max).</p>
           <p><a href="/pricing">Compare full pricing plan details</a> or <a href="/features">inspect all 9 GST practice features</a>.</p>
         </section>
         ${
