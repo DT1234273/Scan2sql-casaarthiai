@@ -757,7 +757,10 @@ export function createVercelApiHandler(
         embeddedText = rawBody.embeddedText || '';
       }
 
-      if (!base64Data && !embeddedText) {
+      const trimmedEmbedded =
+        typeof embeddedText === 'string' ? embeddedText.trim().slice(0, 18000) : '';
+
+      if (!base64Data && !trimmedEmbedded) {
         return res.status(400).json({
           success: false,
           error: {
@@ -767,97 +770,129 @@ export function createVercelApiHandler(
         });
       }
 
-      if (process.env.GEMINI_API_KEY) {
-        try {
-          const ai = new GoogleGenAI({
-            apiKey: process.env.GEMINI_API_KEY,
-            httpOptions: {
-              headers: {
-                'User-Agent': 'aistudio-build',
-              },
-            },
-          });
-          const parts: any[] = [];
-          if (base64Data) {
-            const cleanBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
-            parts.push({
-              inlineData: {
-                mimeType,
-                data: cleanBase64,
+      const customInvoker = securityConfig.ocr?.ocrModelInvoker;
+      if (!customInvoker && !process.env.GEMINI_API_KEY) {
+        if (typeof res.setHeader === 'function') {
+          res.setHeader('Cache-Control', 'no-store');
+        }
+        return res.status(503).json({
+          success: false,
+          apiVersion: 'v1',
+          fileName,
+          needsClientOcr: true,
+          fallbackReason: 'MISSING_API_KEY',
+          ...(trimmedEmbedded ? { exactRawText: trimmedEmbedded } : {}),
+          error: {
+            code: 'EXTRACTION_SERVICE_UNAVAILABLE',
+            message:
+              'Cloud invoice extraction service is currently unavailable. Retry later or use local browser OCR fallback.',
+          },
+        });
+      }
+
+      let lastFailureReason: 'AI_TIMEOUT' | 'AI_PARSE_ERROR' | 'AI_REQUEST_FAILED' =
+        'AI_REQUEST_FAILED';
+
+      try {
+        const ai = customInvoker
+          ? null
+          : new GoogleGenAI({
+              apiKey: process.env.GEMINI_API_KEY,
+              httpOptions: {
+                headers: {
+                  'User-Agent': 'aistudio-build',
+                },
               },
             });
-          }
-          parts.push({
-            text: buildExtractionPrompt(fileName, String(embeddedText || '').slice(0, 18000)),
-          });
 
-          const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-          for (const modelName of candidateModels) {
-            try {
-              const timeoutPromise = new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('AI_TIMEOUT')), 11000)
-              );
-              const response = await Promise.race([
-                ai.models.generateContent({
+        const parts: Array<Record<string, unknown>> = [];
+        if (base64Data) {
+          const cleanBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
+          parts.push({
+            inlineData: {
+              mimeType,
+              data: cleanBase64,
+            },
+          });
+        }
+        parts.push({
+          text: buildExtractionPrompt(fileName, trimmedEmbedded),
+        });
+
+        for (const modelName of OCR_CANDIDATE_MODELS) {
+          let timerId: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const timeoutPromise = new Promise<never>((_, reject) => {
+              timerId = setTimeout(() => reject(new Error('AI_TIMEOUT')), OCR_MODEL_TIMEOUT_MS);
+            });
+            const modelPromise = customInvoker
+              ? customInvoker({ model: modelName, parts, timeoutMs: OCR_MODEL_TIMEOUT_MS })
+              : ai!.models.generateContent({
                   model: modelName,
                   contents: { parts },
                   config: {
                     responseMimeType: 'application/json',
                   },
-                }),
-                timeoutPromise,
-              ]);
-              const parsedRaw = safeParseJson(response.text ?? '');
-              if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
-                const parsed = normalizeConfidenceFields(parsedRaw);
-                return res.status(200).json({
-                  success: true,
-                  apiVersion: 'v1',
-                  fileName,
-                  extractedAt: new Date().toISOString(),
-                  invoice: parsed,
                 });
+            const response = await Promise.race([modelPromise, timeoutPromise]);
+            if (timerId) clearTimeout(timerId);
+
+            const parsedRaw = safeParseJson(response.text ?? '');
+            if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
+              const parsed = normalizeConfidenceFields(parsedRaw);
+              if (!parsed.exactRawText && trimmedEmbedded) {
+                parsed.exactRawText = trimmedEmbedded;
               }
-            } catch {
-              // Try next model
+              return res.status(200).json({
+                success: true,
+                apiVersion: 'v1',
+                fileName,
+                extractedAt: new Date().toISOString(),
+                invoice: parsed,
+              });
+            }
+            lastFailureReason = 'AI_PARSE_ERROR';
+          } catch (err: unknown) {
+            if (timerId) clearTimeout(timerId);
+            if (err instanceof Error && err.message === 'AI_TIMEOUT') {
+              lastFailureReason = 'AI_TIMEOUT';
+            } else {
+              lastFailureReason = 'AI_REQUEST_FAILED';
             }
           }
-        } catch {
-          // Fall through to deterministic fallback
         }
+      } catch {
+        lastFailureReason = 'AI_REQUEST_FAILED';
       }
 
-      const textStr = String(embeddedText || '');
-      const gstinMatches =
-        textStr.toUpperCase().match(/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b/g) || [];
-      const invMatch = textStr.match(
-        /(?:invoice\s*(?:no|number|#)|inv\s*no)[:\s#-]*([A-Z0-9/-]{3,25})/i
-      );
-      const dateMatch = textStr.match(/\b(\d{4}-\d{2}-\d{2}|\d{2}[/-]\d{2}[/-]\d{4})\b/);
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('Cache-Control', 'no-store');
+      }
 
-      return res.status(200).json({
-        success: true,
+      const errorCode =
+        lastFailureReason === 'AI_TIMEOUT'
+          ? 'EXTRACTION_UPSTREAM_TIMEOUT'
+          : lastFailureReason === 'AI_PARSE_ERROR'
+          ? 'EXTRACTION_INVALID_MODEL_RESPONSE'
+          : 'EXTRACTION_UPSTREAM_FAILED';
+
+      const errorMessage =
+        lastFailureReason === 'AI_TIMEOUT'
+          ? 'Invoice extraction timed out across all configured upstream AI models. Retry later or use local browser OCR fallback.'
+          : lastFailureReason === 'AI_PARSE_ERROR'
+          ? 'Upstream AI models returned an unparseable extraction response. Retry later or use local browser OCR fallback.'
+          : 'Invoice extraction failed across all configured upstream AI models. Retry later or use local browser OCR fallback.';
+
+      return res.status(502).json({
+        success: false,
         apiVersion: 'v1',
         fileName,
-        extractedAt: new Date().toISOString(),
-        invoice: {
-          documentType: 'Tax Invoice',
-          confidence: 0,
-          confidenceSource: 'unavailable',
-          shopName: 'Extracted Supplier',
-          invoiceNumber: invMatch?.[1] || `INV-${Date.now().toString().slice(-6)}`,
-          billDate: dateMatch?.[1] || new Date().toISOString().slice(0, 10),
-          sellerGstin: gstinMatches[0] || '',
-          buyerGstin: gstinMatches[1] || '',
-          currency: 'INR',
-          subtotal: 0,
-          taxAmount: 0,
-          cgstAmount: 0,
-          sgstAmount: 0,
-          igstAmount: 0,
-          grandTotal: 0,
-          items: [],
-          exactRawText: textStr,
+        needsClientOcr: true,
+        fallbackReason: lastFailureReason,
+        ...(trimmedEmbedded ? { exactRawText: trimmedEmbedded } : {}),
+        error: {
+          code: errorCode,
+          message: errorMessage,
         },
       });
     }

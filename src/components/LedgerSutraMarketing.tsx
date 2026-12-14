@@ -1140,8 +1140,8 @@ export const LedgerSutraHomepageSections: React.FC<{
     if (used >= 3) {
       setCustomDemoError(
         isHindi
-          ? 'आपने आज के सभी 3 मुफ़्त ब्राउज़र डेमो स्कैन का उपयोग कर लिया है। अधिक इनवॉइस स्कैन करने के लिए कृपया Google से साइन इन करें।'
-          : 'You have used all 3 free browser scans for today. Please sign in with Google to scan more invoices.'
+          ? 'आज के सभी 3 सर्वर-नियंत्रित गेस्ट क्लाउड डेमो स्कैन पूरे हो चुके हैं। अधिक इनवॉइस स्कैन करने के लिए कृपया Google से साइन इन करें या पूर्ण वर्कस्पेस में लोकल ब्राउज़र OCR का उपयोग करें।'
+          : 'You have reached today’s 3-scan guest cloud demo quota. Please sign in with Google for higher limits or open the workspace for local browser OCR.'
       );
       return;
     }

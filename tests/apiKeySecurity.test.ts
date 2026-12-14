@@ -402,6 +402,21 @@ test('5. Invalid and revoked API keys are rejected (403) while an active registe
     durableKeyStore: createTestDurableApiKeyStore(backing),
     verifyIdToken: mockVerifyIdToken,
     firebaseProjectId: 'test-project',
+    ocr: {
+      suppressConsoleTelemetry: true,
+      ocrModelInvoker: async () => ({
+        text: JSON.stringify({
+          confidence: 95,
+          shopName: 'Synthetic GST Supplier Pvt Ltd',
+          invoiceNumber: 'INV-SYNTH-2026',
+          billDate: '2026-12-01',
+          sellerGstin: '27AABCU9603R1ZM',
+          subtotal: 1000,
+          taxAmount: 180,
+          grandTotal: 1180,
+        }),
+      }),
+    },
   };
   const vercelHandler = createVercelApiHandler(config);
 
@@ -632,6 +647,20 @@ test('8. Revocation works across separate cold-start Vercel handler instances an
     durableKeyStore: createTestDurableApiKeyStore(sharedBacking),
     verifyIdToken: mockVerifyIdToken,
     firebaseProjectId: 'test-project',
+    ocr: {
+      suppressConsoleTelemetry: true,
+      ocrModelInvoker: async () => ({
+        text: JSON.stringify({
+          confidence: 95,
+          shopName: 'Synthetic Coldstart Supplier',
+          invoiceNumber: 'INV-CS-2',
+          billDate: '2026-12-01',
+          subtotal: 500,
+          taxAmount: 90,
+          grandTotal: 590,
+        }),
+      }),
+    },
   });
 
   const synthKey1 = 'ls_live_synth_coldstart_key_aaaaaaaaaaaa';
