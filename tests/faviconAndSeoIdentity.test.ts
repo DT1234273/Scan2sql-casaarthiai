@@ -6,6 +6,11 @@ import {
   resolvePageSeoMetadata,
   buildJsonLdGraph,
   getPrerenderedSeoHtml,
+  API_DOCS_SPEC,
+  HOMEPAGE_FAQS,
+  PRACTICE_PRICING_PLANS,
+  SECURITY_ARCHITECTURE_SECTIONS,
+  PRIVACY_POLICY_SECTIONS,
 } from '../src/seoContent';
 
 const ROOT_DIR = process.cwd();
@@ -185,3 +190,60 @@ test('built dist/ preserves brand icons identically and strips canonical/og:url 
     assert.ok(html.includes('href="/site.webmanifest"'), `${relPath} missing site.webmanifest`);
   }
 });
+
+test('API docs and FAQs document active API key auth, fail-closed errors, and no default sandbox fallback', () => {
+  const apiDocsBlob = [
+    API_DOCS_SPEC.authDescription,
+    API_DOCS_SPEC.limitsDescription,
+    ...API_DOCS_SPEC.auxiliaryEndpoints.map((e) => e.summary),
+    ...API_DOCS_SPEC.errorCodes.map((e) => `${e.status} ${e.code} ${e.description}`),
+    getPrerenderedSeoHtml('/api-docs').ssrBodyHtml,
+  ].join('\n');
+
+  assert.ok(!/built-in default sandbox/i.test(apiDocsBlob), '/api-docs must not claim a built-in default sandbox key');
+  assert.ok(!/falls back to.*sandbox key/i.test(apiDocsBlob), '/api-docs must not claim sandbox key fallback');
+  assert.ok(apiDocsBlob.includes('INVALID_OR_REVOKED_API_KEY'), '/api-docs must document 403 INVALID_OR_REVOKED_API_KEY');
+  assert.ok(apiDocsBlob.includes('PUBLIC_API_KEY_STORE_UNAVAILABLE'), '/api-docs must document 503 PUBLIC_API_KEY_STORE_UNAVAILABLE');
+  assert.ok(apiDocsBlob.includes('EXTRACTION_SERVICE_UNAVAILABLE'), '/api-docs must document 503 EXTRACTION_SERVICE_UNAVAILABLE');
+  assert.ok(apiDocsBlob.includes('EXTRACTION_UPSTREAM_FAILED'), '/api-docs must document 502 upstream extraction failure');
+  assert.ok(apiDocsBlob.includes('15 MB') && apiDocsBlob.includes('30 requests/minute'), '/api-docs must state 15 MB and 30 requests/minute limits');
+
+  const apiFaq = HOMEPAGE_FAQS.find((f) => /\bAPI\b/.test(f.question));
+  assert.ok(apiFaq, 'API FAQ must exist');
+  assert.ok(apiFaq.answer.includes('Workspace (/app) > QA & API'), 'REST API FAQ must reference Workspace (/app) > QA & API');
+  assert.ok(!apiFaq.answer.includes('Settings > API'), 'REST API FAQ must not reference obsolete Settings > API path');
+  assert.ok(apiFaq.answer.includes('HTTP 403') && apiFaq.answer.includes('HTTP 503'), 'REST API FAQ must document 403 and 503 auth error behavior');
+});
+
+test('public docs distinguish guest demo, signed-in workspace, local fallback, and API limits while preserving plan pricing', () => {
+  const pricingAmounts = PRACTICE_PRICING_PLANS.map((p) => p.price);
+  assert.deepEqual(pricingAmounts, ['₹0 / month', '₹1,499 / month', '₹3,999 / month']);
+
+  const starterText = PRACTICE_PRICING_PLANS[0].features.join('\n');
+  assert.ok(starterText.includes('4 MB') && starterText.includes('1 image'), 'Starter plan must state 4 MB / 1 image guest cloud demo limit');
+  assert.ok(starterText.includes('10 pages/PDF') && starterText.includes('20 MB'), 'Starter plan must state 10 pages/PDF and 20 MB workspace guard');
+  assert.ok(starterText.includes('30 req/min'), 'Starter plan must state signed-in 30 req/min limit');
+
+  assert.ok(API_DOCS_SPEC.limitsDescription.includes('4 MB'), 'API limitsDescription must state 4 MB guest cloud cap');
+  assert.ok(API_DOCS_SPEC.limitsDescription.includes('20 MB'), 'API limitsDescription must state 20 MB workspace upload guard');
+  assert.ok(API_DOCS_SPEC.limitsDescription.includes('10 pages per PDF'), 'API limitsDescription must state 10 pages per PDF cap');
+  assert.ok(API_DOCS_SPEC.limitsDescription.includes('15 MB'), 'API limitsDescription must state 15 MB signed-in & public API cap');
+
+  const invoiceOcrHtml = getPrerenderedSeoHtml('/invoice-ocr-for-ca').ssrBodyHtml;
+  assert.ok(!/12\+\s*page/i.test(invoiceOcrHtml), 'Dedicated invoice OCR page must not contain outdated 12+ page typo');
+});
+
+test('privacy, security, terms, and FAQs accurately disclose dual guest quota tracking and persistent OCR record storage', () => {
+  const privacyText = PRIVACY_POLICY_SECTIONS.flatMap((s) => [s.title, ...s.paragraphs, ...(s.bullets ?? [])]).join('\n');
+  const securityText = SECURITY_ARCHITECTURE_SECTIONS.flatMap((s) => [s.title, ...s.paragraphs, ...(s.bullets ?? [])]).join('\n');
+  const termsHtml = getPrerenderedSeoHtml('/terms').ssrBodyHtml;
+  const faqText = HOMEPAGE_FAQS.map((f) => f.answer).join('\n');
+
+  assert.ok(privacyText.includes('ledgersutra_demo_scans_YYYY-MM-DD'), '/privacy must document the homepage localStorage demo scan counter key');
+  assert.ok(/server-side/i.test(privacyText) && /browser-local/i.test(privacyText), '/privacy must document both server-side and browser-local guest quota tracking');
+  assert.ok(!/3 custom uploads per browser per day/i.test(termsHtml), '/terms must not claim guest quota is browser-only');
+  assert.ok(securityText.includes('rawText / extractedText'), '/security must disclose persistent storage of extracted records and rawText / extractedText');
+  assert.ok(privacyText.includes('rawText / extractedText'), '/privacy must disclose persistent storage of extracted records and rawText / extractedText');
+  assert.ok(faqText.includes('rawText / extractedText'), 'FAQs must disclose persistent storage of extracted records and rawText / extractedText');
+});
+

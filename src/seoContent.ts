@@ -47,9 +47,9 @@ export const HOMEPAGE_FAQS: FaqItem[] = [
       'Extraction accuracy depends on invoice print and scan quality (digital PDF vs. low-light WhatsApp photo). Rather than publishing fixed marketing percentages, CA Saarthi AI provides a built-in Accuracy Test tool where you can upload your own client invoices and a ground-truth Excel sheet to measure field-level accuracy on your real documents.',
   },
   {
-    question: 'What document formats are supported?',
+    question: 'What document formats, page limits, and payload sizes are supported?',
     answer:
-      'CA Saarthi AI supports single-page and multi-page PDFs (both digital ERP PDFs and scanned PDFs), mobile camera photos (JPG, JPEG, PNG, WEBP), Bill of Entry import documents, and e-invoice QR images.',
+      'CA Saarthi AI supports PDF, JPG, JPEG, PNG, and WEBP invoices, Bill of Entry documents, and e-invoice QR images, with distinct limits per workflow: Guest cloud demo (5-minute in-memory server-signed token) allows up to 4 MB and 1 image per request with 3 cloud scans/day and 2 requests/minute enforced server-side (plus a matching 3/day browser-local counter on the homepage demo widget); Signed-in workspace OCR accepts files up to 20 MB in the browser, processes multi-page PDFs sequentially up to 10 pages per PDF (11+ page PDFs are rejected without silent truncation), and allows up to 15 MB per /api/extract-document request (up to 10 images/call, 30 requests/minute per account); Local browser OCR fallback (PDF.js + Tesseract.js eng+hin) runs in the workspace up to 10 pages per PDF (20 MB upload guard) with no cloud daily quota, while the homepage quick demo runs local Tesseract fallback on uploaded images; Public REST API (POST /api/v1/extract) accepts a single file up to 15 MB per request (30 requests/minute per active API key).',
   },
   {
     question: 'Does CA Saarthi AI work on handwritten or faded thermal invoices?',
@@ -69,7 +69,7 @@ export const HOMEPAGE_FAQS: FaqItem[] = [
   {
     question: 'How is client financial data secured and stored?',
     answer:
-      'Authentication uses Google Sign-In via Firebase Authentication. All client workspaces, bills, and audit logs are isolated per authenticated user in Firestore over HTTPS encryption in transit. You can delete any client workspace or your entire account data at any time.',
+      'Authentication uses Google Sign-In via Firebase Authentication. Raw uploaded PDF/image binaries are held in server memory only during OCR extraction and are not written to server disk; however, extracted structured invoice records and verbatim OCR text transcripts (rawText / extractedText) ARE persistently stored in per-user Cloud Firestore workspaces (when signed in) and in browser localStorage (for guest/offline persistence and client cache) until you delete them. You can delete individual bills, any client workspace, or your entire account data at any time.',
   },
   {
     question: 'What are the pricing plans and is there a CA-firm pilot?',
@@ -79,7 +79,7 @@ export const HOMEPAGE_FAQS: FaqItem[] = [
   {
     question: 'How many invoices can I upload in a single batch?',
     answer:
-      'The batch processing queue lets you select and process dozens of PDFs and images sequentially with per-file progress bars, retry controls, and automatic Master Sheet insertion without reloading the browser.',
+      'The batch processing queue lets you select and process dozens of PDFs and images sequentially with per-file progress bars, retry controls, and automatic Master Sheet insertion without reloading the browser. Each workspace file is subject to the 20 MB upload guard and 10-page-per-PDF limit (11+ page PDFs are explicitly rejected without truncation).',
   },
   {
     question: 'Can I manage multiple clients separately for my CA practice?',
@@ -94,7 +94,7 @@ export const HOMEPAGE_FAQS: FaqItem[] = [
   {
     question: 'Is there an API for integrating invoice extraction into our own ERP or practice tool?',
     answer:
-      'Yes. You can generate SHA-256 hashed API keys in Settings > API and call POST /api/v1/extract with a multipart invoice file to receive structured JSON.',
+      'Yes. Signed-in users can generate SHA-256 hashed API keys (ls_live_...) in Workspace (/app) > QA & API and call POST /api/v1/extract with multipart/form-data or JSON base64 (max 15 MB payload, 30 requests/minute per API key hash). An active API key in Authorization: Bearer <key> or x-api-key is strictly required—there is no unauthenticated or default sandbox key fallback (missing/invalid/revoked keys return HTTP 403; unconfigured key storage fails closed with HTTP 503).',
   },
   {
     question: 'Which languages and support channels are available?',
@@ -110,9 +110,9 @@ export const HOMEPAGE_FAQS_HI: FaqItem[] = [
       'एक्सट्रैक्शन की सटीकता इनवॉइस के प्रिंट और स्कैन की गुणवत्ता (डिजिटल PDF बनाम कम रोशनी वाला WhatsApp फोटो) पर निर्भर करती है। काल्पनिक मार्केटिंग प्रतिशत का दावा करने के बजाय, CA Saarthi AI में एक इन-बिल्ट Accuracy Test टूल दिया गया है जहाँ आप अपने क्लाइंट इनवॉइस और ग्राउंड-ट्रूथ Excel शीट अपलोड करके वास्तविक दस्तावेज़ों पर फ़ील्ड-स्तरीय सटीकता माप सकते हैं।',
   },
   {
-    question: 'कौन-कौन से दस्तावेज़ फ़ॉर्मेट समर्थित हैं?',
+    question: 'कौन-कौन से दस्तावेज़ फ़ॉर्मेट, पेज सीमाएं और पेलोड आकार समर्थित हैं?',
     answer:
-      'CA Saarthi AI सिंगल-पेज और मल्टी-पेज PDF (डिजिटल ERP PDF और स्कैन किए गए PDF दोनों), मोबाइल कैमरा फोटो (JPG, JPEG, PNG, WEBP), Bill of Entry इम्पोर्ट दस्तावेज़ और ई-इनवॉइस QR इमेज को सपोर्ट करता है।',
+      'CA Saarthi AI PDF, JPG, JPEG, PNG और WEBP इनवॉइस, Bill of Entry दस्तावेज़ और ई-इनवॉइस QR इमेज को सपोर्ट करता है, और हर वर्कफ़्लो की सीमा अलग है: गेस्ट क्लाउड डेमो (5-मिनट इन-मेमोरी सर्वर-हस्ताक्षरित टोकन) प्रति अनुरोध 4 MB और 1 इमेज तक सीमित है (प्रतिदिन 3 क्लाउड स्कैन और 2 अनुरोध/मिनट सर्वर-साइड कोटा + होमपेज विजेट पर ब्राउज़र-लोकल डेली काउंटर); साइन-इन वर्कस्पेस में ब्राउज़र फ़ाइल अपलोड सीमा 20 MB है, मल्टी-पेज PDF क्रमवार 10 पेज प्रति PDF तक प्रोसेस होते हैं (11+ पेज PDF अस्वीकृत होते हैं), और प्रति /api/extract-document अनुरोध 15 MB (10 इमेज/कॉल तक, 30 अनुरोध/मिनट प्रति खाता) की अनुमति है; लोकल ब्राउज़र OCR फ़ॉलबैक (PDF.js + Tesseract.js eng+hin) वर्कस्पेस में बिना क्लाउड दैनिक कोटा के 10 पेज/PDF तक चलता है; और पब्लिक REST API (POST /api/v1/extract) प्रति अनुरोध 15 MB तक एक फ़ाइल स्वीकार करता है (30 अनुरोध/मिनट प्रति सक्रिय API कुंजी)।',
   },
   {
     question: 'क्या CA Saarthi AI हस्तलिखित (handwritten) या हल्के थर्मल बिलों पर काम करता है?',
@@ -132,7 +132,7 @@ export const HOMEPAGE_FAQS_HI: FaqItem[] = [
   {
     question: 'क्लाइंट का वित्तीय डेटा कैसे सुरक्षित और संग्रहीत किया जाता है?',
     answer:
-      'प्रमाणीकरण (Authentication) के लिए Firebase Authentication के माध्यम से Google Sign-In का उपयोग होता है। सभी क्लाइंट वर्कस्पेस, बिल और ऑडिट लॉग HTTPS एन्क्रिप्शन के साथ Firestore में प्रत्येक प्रमाणित उपयोगकर्ता के लिए अलग-अलग (isolated) रखे जाते हैं। आप किसी भी समय कोई भी क्लाइंट वर्कस्पेस या अपना पूरा खाता डेटा हटा सकते हैं।',
+      'प्रमाणीकरण के लिए Firebase Authentication के माध्यम से Google Sign-In का उपयोग होता है। अपलोड की गई कच्ची PDF/इमेज फ़ाइलें केवल OCR के दौरान सर्वर मेमोरी में रहती हैं और सर्वर डिस्क पर नहीं लिखी जातीं; हालांकि, निकाले गए संरचित इनवॉइस रिकॉर्ड और पूर्ण OCR टेक्स्ट ट्रांसक्रिप्ट (rawText / extractedText) साइन-इन होने पर Firestore में प्रति-उपयोगकर्ता वर्कस्पेस में और गेस्ट/ऑफ़लाइन मोड में ब्राउज़र localStorage में तब तक सहेजे रहते हैं जब तक आप उन्हें हटा न दें।',
   },
   {
     question: 'प्राइसिंग प्लान क्या हैं और क्या CA फर्मों के लिए पायलट उपलब्ध है?',
@@ -142,7 +142,7 @@ export const HOMEPAGE_FAQS_HI: FaqItem[] = [
   {
     question: 'एक बैच में मैं कितने इनवॉइस अपलोड कर सकता हूँ?',
     answer:
-      'बैच प्रोसेसिंग क्यू (queue) के माध्यम से आप दर्जनों PDF और इमेज बिल एक साथ चुन सकते हैं और बिना ब्राउज़र रीलोड किए प्रति-फ़ाइल प्रोग्रेस बार, रीट्राई कंट्रोल और ऑटोमैटिक Master Sheet इंसर्शन के साथ उन्हें क्रमवार प्रोसेस कर सकते हैं।',
+      'बैच प्रोसेसिंग क्यू (queue) के माध्यम से आप दर्जनों PDF और इमेज बिल एक साथ चुन सकते हैं और बिना ब्राउज़र रीलोड किए प्रति-फ़ाइल प्रोग्रेस बार, रीट्राई कंट्रोल और ऑटोमैटिक Master Sheet इंसर्शन के साथ उन्हें क्रमवार प्रोसेस कर सकते हैं। प्रत्येक फ़ाइल पर 20 MB अपलोड गार्ड और 10 पेज प्रति PDF की सीमा लागू होती है।',
   },
   {
     question: 'क्या मैं अपनी CA प्रैक्टिस के लिए कई क्लाइंट्स को अलग-अलग मैनेज कर सकता हूँ?',
@@ -157,7 +157,7 @@ export const HOMEPAGE_FAQS_HI: FaqItem[] = [
   {
     question: 'क्या हमारे अपने ERP या प्रैक्टिस टूल में इनवॉइस एक्सट्रैक्शन जोड़ने के लिए API उपलब्ध है?',
     answer:
-      'हाँ। आप Settings > API में SHA-256 हैश्ड API कुंजी (keys) जनरेट कर सकते हैं और मल्टीपार्ट इनवॉइस फ़ाइल के साथ POST /api/v1/extract को कॉल करके संरचित JSON प्राप्त कर सकते हैं।',
+      'हाँ। साइन-इन उपयोगकर्ता Workspace (/app) > QA & API में SHA-256 हैश्ड API कुंजी (ls_live_...) जनरेट कर सकते हैं और multipart/form-data या JSON base64 (अधिकतम 15 MB पेलोड, 30 अनुरोध/मिनट प्रति API कुंजी) के साथ POST /api/v1/extract कॉल कर सकते हैं। Authorization: Bearer <key> या x-api-key में सक्रिय API कुंजी अनिवार्य है—कोई डिफ़ॉल्ट या सैंडबॉक्स फ़ॉलबैक कुंजी नहीं है (अमान्य/अनुपस्थित कुंजी पर HTTP 403; की-स्टोरेज अनुपलब्ध होने पर HTTP 503)।',
   },
   {
     question: 'कौन-कौन सी भाषाएं और सहायता (support) चैनल उपलब्ध हैं?',
@@ -262,7 +262,7 @@ export const DEDICATED_SEO_PAGES: Record<string, SeoLandingPageSpec> = {
       {
         question: 'How does CA Saarthi AI handle multi-page PDFs and PDFs containing multiple invoices?',
         answer:
-          'Single-invoice PDFs up to 10 pages are processed sequentially page-by-page with cross-page line-item continuation (12+ page PDFs are explicitly rejected rather than silently truncated). If a single PDF contains multiple distinct invoices or an unresolved boundary/QR mismatch, saving is blocked so combined data never enters your Master Sheet or Tally export.',
+          'Single-invoice PDFs up to 10 pages are processed sequentially page-by-page with cross-page line-item continuation (11+ page PDFs are explicitly rejected rather than silently truncated). If a single PDF contains multiple distinct invoices or an unresolved boundary/QR mismatch, saving is blocked so combined data never enters your Master Sheet or Tally export.',
       },
       {
         question: 'Does OCR require Chartered Accountant review before Tally import or GST filing?',
@@ -1878,8 +1878,8 @@ export const PRACTICE_PRICING_PLANS: PracticePricingPlanSpec[] = [
     ctaLabel: 'Start Free Trial in Workspace',
     ctaHref: '/app',
     features: [
-      'Up to 3 server-enforced guest cloud demo scans/day (2 req/min, 4 MB, 1 image; short-lived token) + local browser OCR fallback & 3 sample invoices',
-      'Single & batch invoice upload queue (up to 10 pages/PDF technical limit)',
+      'Guest cloud demo: up to 3 scans/day & 2 req/min server-enforced (4 MB / 1 image per request, 5-min in-memory token; homepage widget also tracks a 3/day browser-local count) + local browser OCR fallback & 3 sample invoices',
+      'Signed-in workspace OCR & local fallback: up to 10 pages/PDF (20 MB file upload guard; 15 MB/request & 30 req/min cloud OCR when signed in)',
       'TallyPrime XML & Excel (.xlsx) export',
       'Client-wise GSTIN workspace profile for workflow evaluation',
     ],
@@ -1932,8 +1932,8 @@ export const PRACTICE_PRICING_PLANS_HI: PracticePricingPlanSpec[] = [
     ctaLabel: 'वर्कस्पेस में मुफ़्त ट्रायल शुरू करें',
     ctaHref: '/app',
     features: [
-      'प्रतिदिन 3 सर्वर-नियंत्रित गेस्ट क्लाउड डेमो स्कैन (2 अनुरोध/मिनट, 4 MB, 1 इमेज; अल्पकालिक टोकन) + लोकल ब्राउज़र OCR फ़ॉलबैक और 3 सैंपल इनवॉइस',
-      'सिंगल और बैच अपलोड क्यू (प्रति PDF 10 पेज तक तकनीकी सीमा)',
+      'गेस्ट क्लाउड डेमो: प्रतिदिन 3 स्कैन और 2 अनुरोध/मिनट सर्वर-नियंत्रित (4 MB / 1 इमेज प्रति अनुरोध, 5-मिनट इन-मेमोरी टोकन; होमपेज विजेट पर ब्राउज़र-लोकल डेली काउंटर भी) + लोकल ब्राउज़र OCR फ़ॉलबैक और 3 सैंपल इनवॉइस',
+      'साइन-इन वर्कस्पेस और लोकल फ़ॉलबैक: 10 पेज/PDF तक (20 MB फ़ाइल अपलोड गार्ड; साइन-इन पर 15 MB/अनुरोध व 30 अनुरोध/मिनट)',
       'TallyPrime XML और Excel (.xlsx) एक्सपोर्ट',
       'वर्कफ़्लो मूल्यांकन के लिए क्लाइंट-वाइज़ GSTIN वर्कस्पेस',
     ],
@@ -2172,9 +2172,9 @@ export const SECURITY_ARCHITECTURE_SECTIONS: Array<{
       'We maintain a strict, transparent distinction between how uploaded document files are processed during OCR, how guest/user quotas fail closed, and how extracted accounting records are stored in your workspace:',
     ],
     bullets: [
-      'In-Memory Cloud OCR Processing & Tier Limits (/api/extract-document & /api/v1/extract): Signed-in workspace requests (Firebase ID token) allow up to 15 MB per request, up to 10 pages/images per call, 30 requests/minute per account, and up to 3 concurrent OCR requests per user per server instance. Unauthenticated guest cloud demo requests (short-lived 5-minute server-signed token bound to a one-way hashed network identifier) are strictly bounded to 4 MB per request, 1 image per request, 2 requests/minute, 3 cloud demo scans/day enforced server-side in durable quota storage, and up to 2 concurrent guest requests per instance. Public REST API requests (POST /api/v1/extract) require an active API key and enforce 30 requests/minute per key hash and a 15 MB max payload. In all modes, the server holds the upload buffer in memory only for the duration of the extraction request and does not write raw PDF or image binaries to server disk.',
-      'Fail-Closed Quota Controls & Local Browser OCR Fallback (PDF.js + Tesseract.js): Guest cloud OCR fails closed with HTTP 503 if durable server-side quota storage or token-signing configuration is unavailable, and returns HTTP 429 when the server-side daily (3/day) or per-minute (2/min) quota is exceeded. In either case—or when cloud extraction times out (25-second per-page client timeout) or local re-scanning is selected—OCR falls back automatically inside your browser using PDF.js coordinate extraction and a client-side Tesseract.js (eng+hin) WebAssembly worker.',
-      'Persistent Workspace Storage (Firestore & Browser Storage): While temporary uploaded binary files are never stored on server disk or in a cloud file bucket, the extracted structured invoice records (Supplier Name, GSTIN, Invoice Number, Dates, Tax Amounts, Line Items, Audit Trail) and verbatim OCR text transcript (rawText / extractedText) ARE persistently stored in Google Cloud Firestore (when signed in) and in browser localStorage so your purchase register remains available across sessions until you delete it. The legacy /api/nosql/store endpoint is permanently disabled (HTTP 410).',
+      'In-Memory Cloud OCR Processing & Workflow-Specific Limits (/api/extract-document & /api/v1/extract): Limits are enforced separately by workflow and distinguish per-request payload size from PDF page limits. Signed-in workspace OCR (verified Firebase ID token) accepts files up to 20 MB in the browser, processes multi-page PDFs sequentially up to 10 pages per PDF (rejecting 11+ page PDFs without silent truncation), and enforces up to 15 MB and up to 10 images per /api/extract-document call (the workspace sends 1 rendered page per call), 30 requests/minute per account, and up to 3 concurrent OCR requests per user per server instance. Unauthenticated guest cloud demo requests (5-minute in-memory server-signed token bound to a keyed one-way hashed network identifier) are bounded to 4 MB and 1 image per request, 2 requests/minute, 3 cloud demo scans/day enforced server-side in durable quota storage (with a matching 3/day browser-local counter in localStorage on the homepage demo widget), and up to 2 concurrent guest requests per instance. Public REST API requests (POST /api/v1/extract) strictly require an active API key and accept a single file up to 15 MB per request at up to 30 requests/minute per key hash (without a workspace page-splitter loop). If cloud extraction is unavailable or all upstream models fail/time out on /api/v1/extract, the API returns explicit HTTP 503 or 502 error responses rather than fabricated invoice payloads. In all modes, the server holds upload buffers in memory only for the duration of the extraction request and does not write raw PDF or image binaries to server disk.',
+      'Fail-Closed Quota Controls & Local Browser OCR Fallback (PDF.js + Tesseract.js): Guest cloud OCR fails closed with HTTP 503 if durable server-side quota storage or token-signing configuration is unavailable, and returns HTTP 429 when the server-side daily (3/day) or per-minute (2/min) quota is exceeded. In either case—or when a guest payload exceeds 4 MB, cloud extraction times out (25-second per-page client timeout), or local re-scanning is selected—OCR falls back automatically inside your browser using PDF.js coordinate extraction and a client-side Tesseract.js (eng+hin) WebAssembly worker (supporting up to 10 pages/PDF and 20 MB uploads in the workspace with no cloud daily quota; the homepage quick demo runs local Tesseract fallback on uploaded images and directs PDFs to the workspace scanner).',
+      'Persistent Workspace Storage (Firestore & Browser Storage): While temporary uploaded binary files are never stored on server disk or in a cloud file bucket, the extracted structured invoice records (Supplier Name, GSTIN, Invoice Number, Dates, Tax Amounts, Line Items, Audit Trail) and verbatim OCR text transcript (rawText / extractedText) ARE persistently stored in Google Cloud Firestore (when signed in) and in browser localStorage (for guest/offline workspaces and local client cache) so your purchase register remains available across sessions until you delete it. The legacy /api/nosql/store endpoint is permanently disabled (HTTP 410).',
     ],
   },
   {
@@ -2232,16 +2232,16 @@ export const PRIVACY_POLICY_SECTIONS: Array<{
       'Client Workspace Metadata: Client legal/trade name, 15-digit GSTIN, 10-character PAN, financial year (e.g., 2026-27), and optional notes created in the Clients & Team tab.',
       'Extracted Invoice & Document Records: Structured fields extracted from uploaded bills (supplier/buyer names and GSTINs, invoice number, dates, HSN/SAC line items, tax amounts, bank details, IRN/e-Way Bill numbers, approval status, audit trail) and the verbatim extracted text transcript (rawText / extractedText).',
       'Tally, Team & API Configuration: Per-client TallyPrime ledger names, invited team member records (name, email, role, assigned client IDs), and SHA-256 hashes of generated API keys.',
-      'Browser LocalStorage State: Theme preference, accent color, selected user mode, column preferences, local workspace records/cache (ledgersutra_bills_v4, ledgersutra_documents_v4, ledgersutra_clients_v4, ledgersutra_tally_settings_v4), and a client-side UI display count (ledgersutra_demo_scans_YYYY-MM-DD) for the homepage demo widget. Browser LocalStorage is NOT the authoritative guest quota control, and short-lived guest demo tokens are held strictly in browser memory (never written to localStorage, sessionStorage, or cookies).',
-      'Server-Side Guest Quota Accounting: Unauthenticated guest cloud OCR quotas (3 cloud demo scans/day and 2 requests/minute) are enforced server-side using a keyed one-way hash of the client network address in durable server-side quota storage. Raw IP addresses are not stored in quota counters or privacy-safe operational telemetry.',
+      'Browser LocalStorage State & Homepage Demo Counter: Theme preference, accent color, selected user mode, column preferences, persistent local workspace records/cache (ledgersutra_bills_v4, ledgersutra_documents_v4, ledgersutra_clients_v4, ledgersutra_tally_settings_v4), and a browser-local daily demo counter (ledgersutra_demo_scans_YYYY-MM-DD) used by the homepage demo widget to display remaining scans and pre-check the 3-scan/day limit before calling the server. Authoritative cross-browser guest cloud quota enforcement runs server-side; short-lived 5-minute guest demo tokens (X-CA-Saarthi-Demo-Token) are held strictly in browser memory and are never written to localStorage, sessionStorage, or cookies.',
+      'Server-Side Guest Quota Accounting: Unauthenticated guest cloud OCR quotas (3 cloud demo scans/day, 2 requests/minute, and 2 concurrent requests per server instance) are enforced server-side across both the homepage demo and the guest workspace using a keyed one-way hash of the client network address in durable server-side quota storage. Raw IP addresses are not stored in quota counters or operational telemetry.',
     ],
   },
   {
     title: '3. How Uploaded Invoice Files Are Processed (Cloud OCR vs. Local Fallback)',
     paragraphs: [
-      'When you upload a PDF or image invoice for extraction, the binary file is read in your browser to render page previews and extract any embedded PDF text layer.',
-      'For signed-in users (/api/extract-document with a verified Firebase ID token, up to 15 MB per request and up to 10 pages per PDF processed sequentially) and public REST API callers (POST /api/v1/extract with an active API key, up to 15 MB per request), rendered page images and extracted text are transmitted over HTTPS to the server, which forwards them to the Google Gemini API (@google/genai) and returns structured JSON. The server holds the temporary upload buffer in memory only for the duration of the extraction request and does not store the raw PDF or image file on server disk or in a cloud file bucket.',
-      'For unauthenticated guest demos, cloud OCR requires a short-lived (5-minute) server-signed demo token (POST /api/demo/token) and is capped at 4 MB and 1 image per request with server-side quota enforcement (3 cloud demo scans/day and 2 requests/minute). Guest cloud OCR fails closed (HTTP 503) if durable server-side quota storage or token-signing configuration is unavailable, and returns HTTP 429 when the quota is reached. Whenever cloud OCR is unavailable, quota-limited, or local re-scanning is triggered, OCR runs locally inside your browser using PDF.js and Tesseract.js (eng+hin) without sending the image to an external OCR API.',
+      'When you upload a PDF or image invoice in the workspace, the binary file is read in your browser (20 MB file upload guard; up to 10 pages per PDF processed sequentially, with 11+ page PDFs rejected without truncation) to render page previews and extract any embedded PDF text layer.',
+      'For signed-in workspace OCR (POST /api/extract-document with a verified Firebase ID token: up to 15 MB and up to 10 images per request—1 rendered page per sequential workspace call—30 requests/minute per account, 3 concurrent requests/instance) and public REST API callers (POST /api/v1/extract with an active API key: single file up to 15 MB per request, 30 requests/minute per key hash), document payloads are transmitted over HTTPS to the server, which forwards them to the Google Gemini API (@google/genai) and returns structured JSON. The server holds the temporary upload buffer in memory only for the duration of the extraction request and does not store the raw PDF or image file on server disk or in a cloud file bucket.',
+      'For unauthenticated guest demos, cloud OCR requires a short-lived (5-minute, in-memory) server-signed demo token from POST /api/demo/token and is capped at 4 MB and 1 image per request with server-side quota enforcement (3 cloud demo scans/day, 2 requests/minute, 2 concurrent requests/instance; the homepage widget also maintains a 3/day browser-local counter in localStorage). Guest cloud OCR fails closed (HTTP 503) if durable server-side quota storage or token-signing configuration is unavailable, and returns HTTP 429 when the quota is reached. Whenever cloud OCR is unavailable, quota-limited, exceeds 4 MB for guests, or local re-scanning is triggered, local browser OCR runs inside your browser using PDF.js and Tesseract.js (eng+hin) without sending the image to an external OCR API (up to 10 pages/PDF in the workspace with no cloud daily quota; on the homepage quick demo widget, local Tesseract fallback runs on uploaded images while PDFs are directed to the workspace scanner).',
     ],
   },
   {
@@ -2415,7 +2415,7 @@ export const API_DOCS_SPEC = {
   authDescription:
     'Public REST API (POST /api/v1/extract): Strictly requires an active API key supplied in the Authorization: Bearer <api_key> header or the x-api-key: <api_key> header. Keys are generated in Workspace > QA & API (prefixed with ls_live_), hashed in the browser using SHA-256, and verified server-side against durable key storage. Unauthenticated requests are never accepted or routed to a fallback key: missing, invalid, or revoked keys are rejected with HTTP 403 (INVALID_OR_REVOKED_API_KEY), and if durable server-side key storage is unconfigured or unreachable, the endpoint fails closed with HTTP 503 (PUBLIC_API_KEY_STORE_UNAVAILABLE). Browser OCR is authenticated separately on POST /api/extract-document using either a verified Firebase ID token (signed-in users) or a short-lived 5-minute server-signed guest demo token (X-CA-Saarthi-Demo-Token from POST /api/demo/token, stored in browser memory only); sending an ls_live_ API key to /api/extract-document returns HTTP 403 (USE_PUBLIC_REST_ENDPOINT).',
   limitsDescription:
-    'Public REST API (POST /api/v1/extract): 30 requests per minute per API key hash (tracked in a 60-second per-instance window; responses include X-RateLimit-Limit, X-RateLimit-Remaining, and X-RateLimit-Reset headers) and 15 MB (15,728,640 bytes) maximum request payload. Separate browser OCR limits apply on POST /api/extract-document: signed-in Firebase users allow up to 15 MB, up to 10 images/call, 30 requests/minute per account, and 3 concurrent requests/instance; guest demo tokens (5-minute validity) enforce 4 MB max payload, 1 image/request, 2 requests/minute, 3 cloud demo scans/day server-side per hashed network address, and 2 concurrent guest requests/instance, falling back to local browser OCR when quota is reached (429) or cloud demo infrastructure is unavailable (503).',
+    'Limits differ by workflow and separate per-request payload size from PDF page caps. Public REST API (POST /api/v1/extract): single file per request up to 15 MB (15,728,640 bytes) payload and 30 requests/minute per API key hash (in-memory 60-second per-instance window with X-RateLimit-Limit, X-RateLimit-Remaining, and X-RateLimit-Reset headers; no workspace page-splitter loop is applied server-side). Signed-in workspace browser OCR (POST /api/extract-document with Firebase ID token): 20 MB browser file upload guard, up to 10 pages per PDF processed sequentially (11+ page PDFs rejected without truncation), up to 15 MB and up to 10 images per API call (workspace sends 1 rendered page per call), 30 requests/minute per account, and 3 concurrent requests/instance. Guest cloud demo (POST /api/extract-document with 5-minute in-memory server-signed token): 4 MB max payload, 1 image per request, 2 requests/minute, 3 cloud demo scans/day enforced server-side per keyed hashed network address (plus a 3/day browser-local counter on the homepage demo widget), and 2 concurrent guest requests/instance. Local browser OCR fallback (PDF.js + Tesseract.js eng+hin): up to 10 pages per PDF (20 MB file upload guard) in the workspace with no cloud daily quota (homepage quick demo runs local Tesseract fallback on uploaded images and directs PDFs to the workspace scanner).',
   errorCodes: [
     {
       status: 400,
@@ -2431,7 +2431,7 @@ export const API_DOCS_SPEC = {
     {
       status: 413,
       code: 'PAYLOAD_TOO_LARGE',
-      description: 'The uploaded file buffer exceeds the 15 MB maximum size limit.',
+      description: 'The uploaded request payload exceeds the 15 MB maximum size limit.',
     },
     {
       status: 429,
@@ -2439,10 +2439,16 @@ export const API_DOCS_SPEC = {
       description: 'More than 30 requests were sent within a 60-second window for the same API key hash.',
     },
     {
-      status: 503,
-      code: 'PUBLIC_API_KEY_STORE_UNAVAILABLE',
+      status: 502,
+      code: 'EXTRACTION_UPSTREAM_FAILED / EXTRACTION_INVALID_MODEL_RESPONSE / EXTRACTION_UPSTREAM_TIMEOUT',
       description:
-        'Fail-closed response returned when durable server-side API key verification storage is not configured or temporarily unreachable.',
+        'All configured upstream AI extraction models failed, returned unparseable output, or timed out. No placeholder invoice payload is fabricated.',
+    },
+    {
+      status: 503,
+      code: 'PUBLIC_API_KEY_STORE_UNAVAILABLE / EXTRACTION_SERVICE_UNAVAILABLE',
+      description:
+        'Fail-closed response returned when durable server-side API key verification storage is unconfigured/unreachable (PUBLIC_API_KEY_STORE_UNAVAILABLE) or when cloud extraction service credentials are not configured (EXTRACTION_SERVICE_UNAVAILABLE).',
     },
   ],
 };
@@ -2671,7 +2677,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         </section>
         <section>
           <h2>How Plan Differences Work in Practice</h2>
-          <p><strong>Starter / Trial (₹0 / month):</strong> Includes 3 built-in GST sample invoices plus up to 3 server-enforced guest cloud demo scans per day without login (2 requests/minute, 4 MB max payload, and 1 image per request using a short-lived 5-minute server-signed demo token; if the daily quota is reached or cloud demo infrastructure is unavailable, scans fall back automatically to local in-browser OCR). Signed-in workspace sessions increase cloud OCR limits to 15 MB per request, up to 10 pages per PDF (20 MB client upload guard; 11+ page PDFs are rejected without silent truncation), and 30 requests/minute per account, with exports to <a href="/gst-invoice-to-tally">TallyPrime XML</a> and <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>. Programmatic <a href="/api-docs">POST /api/v1/extract</a> calls authenticate separately with an active API key (30 requests/minute per key, 15 MB max payload).</p>
+          <p><strong>Starter / Trial (₹0 / month):</strong> Includes 3 built-in GST sample invoices plus guest cloud demo access without login (up to 3 cloud scans/day and 2 requests/minute enforced server-side per hashed network address, 4 MB max payload and 1 image per request using a 5-minute in-memory server-signed token; the homepage demo widget also tracks a 3/day browser-local count in localStorage). When quota is reached (429), cloud demo infrastructure is unavailable (503), or a guest file exceeds 4 MB, OCR falls back automatically to local browser OCR (up to 10 pages/PDF and 20 MB upload guard in the workspace; uploaded images on the homepage demo widget). Signed-in workspace sessions allow 20 MB browser file uploads, up to 10 pages per PDF processed sequentially (11+ page PDFs rejected without silent truncation), up to 15 MB and up to 10 images per cloud OCR request, and 30 requests/minute per account, with exports to <a href="/gst-invoice-to-tally">TallyPrime XML</a> and <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>. Programmatic <a href="/api-docs">POST /api/v1/extract</a> calls authenticate separately with an active API key (single file up to 15 MB per request, 30 requests/minute per key).</p>
           <p><strong>CA Practice Pro (₹1,499 / month):</strong> Designed for solo CAs and GST practitioners managing multiple monthly retainer clients, adding client-wise GSTIN workspace separation, the 6-status <a href="/gstr-2b-reconciliation-excel">GSTR-2B JSON &amp; Excel Reconciliation</a> engine (7-sheet workbook), Zoho Books CSV and Busy Accounting Excel exports, and extended e-Invoice IRN, e-Way Bill, bank IFSC, and Bill of Entry field extraction.</p>
           <p><strong>Firm / Enterprise (₹3,999 / month):</strong> Built for multi-partner CA firms needing firm-wide multi-client workspaces, role-based team access (Owner/CA, Reviewer, and Staff roles), maker-checker bill approval workflows with audit trails, and programmatic access to <a href="/api-docs">POST /api/v1/extract</a> (enforced rate limit: 30 requests/minute per API key hash and 15 MB maximum payload). Commercial billing and firm pilot onboarding are configured via <a href="/contact">Contact &amp; Book a Demo</a>.</p>
           <p>Explore <a href="/features">all implemented GST practice features</a>, review our <a href="/security">Security &amp; Data Isolation architecture</a>, or <a href="/contact">Contact us to book a CA firm pilot walkthrough</a>.</p>
@@ -2878,7 +2884,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         </section>
         <section>
           <h2>2. Acceptable Demo, Workspace &amp; API Usage</h2>
-          <p>Unauthenticated homepage demo scans are limited to 3 custom uploads per browser per day. Programmatic calls to <code>POST /api/v1/extract</code> are subject to a rate limit of 30 requests per minute per API key hash and a maximum file payload of 15 MB.</p>
+          <p>Unauthenticated guest cloud demo scans use a short-lived (5-minute, in-memory) server-signed token and are enforced server-side at up to 3 cloud scans/day, 2 requests/minute, 4 MB max payload, and 1 image per request (with a matching 3/day browser-local counter on the homepage demo widget; local browser OCR fallback remains available). Programmatic calls to <code>POST /api/v1/extract</code> strictly require an active API key and are subject to 30 requests per minute per API key hash and a maximum request payload of 15 MB.</p>
         </section>
         <section>
           <h2>3. Data Ownership &amp; Deletion</h2>
@@ -3086,7 +3092,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
             <ul>${plan.features.map((f) => `<li>${escapeHtmlAttr(f)}</li>`).join('')}</ul>
           </article>`
           ).join('\n          ')}
-          <p>Guest cloud demo OCR uses a short-lived (5-minute) server-signed token with server-side daily quota enforcement (up to 3 cloud demo scans/day, 2 requests/minute, 4 MB and 1 image per request) and falls back automatically to local browser OCR if the quota is reached or cloud demo infrastructure is unavailable. Signed-in accounts support up to 15 MB, 10 pages per PDF, and 30 requests/minute per account; programmatic <a href="/api-docs">POST /api/v1/extract</a> calls require an active API key (30 requests/minute per key, 15 MB max).</p>
+          <p>Workflow limits differ by mode: Guest cloud demo OCR uses a 5-minute in-memory server-signed token with server-side enforcement (3 cloud scans/day, 2 requests/minute, 4 MB and 1 image per request; the homepage demo widget also tracks a 3/day browser-local count) and falls back automatically to local browser OCR (up to 10 pages/PDF in the workspace; uploaded images in the homepage demo). Signed-in workspace accounts allow 20 MB file uploads, up to 10 pages per PDF sequentially (11+ page PDFs rejected without truncation), up to 15 MB per cloud request, and 30 requests/minute per account. Programmatic <a href="/api-docs">POST /api/v1/extract</a> calls require an active API key (30 requests/minute per key, 15 MB max request payload).</p>
           <p><a href="/pricing">Compare full pricing plan details</a> or <a href="/features">inspect all 9 GST practice features</a>.</p>
         </section>
         ${

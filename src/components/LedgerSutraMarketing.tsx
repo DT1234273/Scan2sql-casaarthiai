@@ -1353,8 +1353,8 @@ export const LedgerSutraHomepageSections: React.FC<{
             </h2>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed max-w-2xl">
               {isHindi
-                ? 'गेस्ट क्लाउड डेमो अल्पकालिक (5-मिनट) सर्वर-हस्ताक्षरित टोकन और सर्वर-साइड कोटा (प्रतिदिन 3 क्लाउड स्कैन, 2 अनुरोध/मिनट, 4 MB / 1 इमेज) का उपयोग करता है; कोटा पूरा होने या क्लाउड डेमो अनुपलब्ध होने पर लोकल ब्राउज़र OCR अपने आप चलता है। साइन-इन उपयोगकर्ताओं को 15 MB / 10 पेज और 30 अनुरोध/मिनट मिलते हैं, जबकि REST API (/api/v1/extract) अलग सक्रिय API कुंजी (30 अनुरोध/मिनट) का उपयोग करता है।'
-                : 'Guest cloud demo uses a short-lived (5-minute) server-signed token with server-side quota enforcement (3 cloud scans/day, 2 req/min, 4 MB / 1 image); local browser OCR runs automatically if the quota is reached or cloud demo is unavailable. Signed-in accounts support up to 15 MB / 10 pages and 30 req/min per account; REST API (/api/v1/extract) authenticates separately with an active API key (30 req/min).'}
+                ? 'गेस्ट क्लाउड डेमो 5-मिनट इन-मेमोरी सर्वर-हस्ताक्षरित टोकन और सर्वर-साइड कोटा (3 क्लाउड स्कैन/दिन, 2 अनुरोध/मिनट, 4 MB / 1 इमेज प्रति अनुरोध; होमपेज विजेट पर 3/दिन ब्राउज़र-लोकल काउंटर भी) का उपयोग करता है; कोटा पूरा होने या क्लाउड डेमो अनुपलब्ध होने पर लोकल ब्राउज़र OCR चलता है (वर्कस्पेस में 10 पेज/PDF तक; होमपेज पर इमेज)। साइन-इन वर्कस्पेस में 20 MB फ़ाइल अपलोड गार्ड, 10 पेज/PDF (15 MB/अनुरोध, 30 अनुरोध/मिनट) और REST API (/api/v1/extract) पर सक्रिय API कुंजी (15 MB/अनुरोध, 30 अनुरोध/मिनट) लागू है।'
+                : 'Guest cloud demo uses a 5-minute in-memory server-signed token with server-side quotas (3 cloud scans/day, 2 req/min, 4 MB & 1 image/request; homepage widget also tracks a 3/day browser-local count) and falls back to local browser OCR (up to 10 pages/PDF in workspace; uploaded images here). Signed-in workspaces allow 20 MB file uploads, up to 10 pages/PDF sequentially (15 MB/request, 30 req/min/account); REST API (/api/v1/extract) requires an active API key (15 MB/request, 30 req/min).'}
             </p>
           </div>
 
@@ -2444,13 +2444,13 @@ export const LedgerSutraHomepageSections: React.FC<{
             <p className="text-[var(--text-muted)] leading-relaxed">
               {isHindi ? (
                 <>
-                  साइन इन करने पर, सहेजे गए क्लाइंट, बिल और ऑडिट ट्रेल{' '}
-                  <code className="font-mono">/users/&#123;uid&#125;/clients/&#123;clientId&#125;</code> के अंतर्गत संग्रहीत होते हैं और <code className="font-mono">firestore.rules</code> स्वामित्व एवं RBAC नियमों द्वारा सुरक्षित रहते हैं।
+                  साइन इन करने पर, निकाले गए बिल, पूर्ण OCR टेक्स्ट और ऑडिट ट्रेल{' '}
+                  <code className="font-mono">/users/&#123;uid&#125;/clients/&#123;clientId&#125;</code> के अंतर्गत Firestore में (और गेस्ट मोड में ब्राउज़र <code className="font-mono">localStorage</code> में) तब तक सहेजे रहते हैं जब तक आप उन्हें हटा न दें।
                 </>
               ) : (
                 <>
-                  When signed in, saved clients, bills, and audit trails are persisted under{' '}
-                  <code className="font-mono">/users/&#123;uid&#125;/clients/&#123;clientId&#125;</code> and enforced by <code className="font-mono">firestore.rules</code> ownership &amp; RBAC checks.
+                  When signed in, extracted bills, verbatim OCR text, and audit trails are persisted in Firestore under{' '}
+                  <code className="font-mono">/users/&#123;uid&#125;/clients/&#123;clientId&#125;</code> (and in browser <code className="font-mono">localStorage</code> for guest workspaces) until you delete them, enforced by <code className="font-mono">firestore.rules</code> ownership &amp; RBAC checks.
                 </>
               )}
             </p>
@@ -3750,8 +3750,8 @@ export const LedgerSutraRouteView: React.FC<{
               2. Acceptable Demo &amp; REST API Usage
             </h2>
             <p>
-              Unauthenticated evaluation usage is limited to 3 custom scans per browser per day (plus 3 built-in sample invoices). Authenticated REST API requests on{' '}
-              <code className="font-mono">POST /api/v1/extract</code> are subject to a rate limit of 30 requests per minute per API key and a maximum request body size of 15 MB.
+              Unauthenticated guest cloud demo scans use a short-lived (5-minute, in-memory) server-signed token and are enforced server-side at up to 3 cloud scans/day, 2 requests/minute, 4 MB max payload, and 1 image per request (plus 3 built-in sample invoices and a matching 3/day browser-local counter on the homepage widget; local browser OCR fallback remains available). Authenticated REST API requests on{' '}
+              <code className="font-mono">POST /api/v1/extract</code> strictly require an active API key and are subject to a rate limit of 30 requests per minute per API key hash and a maximum request body size of 15 MB.
             </p>
           </div>
           <div className="p-5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-color)] space-y-2">
@@ -4200,7 +4200,7 @@ export const LedgerSutraRouteView: React.FC<{
             <div className="space-y-1.5">
               <div className="font-bold text-[var(--text-main)]">Starter / Trial (₹0 / month)</div>
               <p className="text-[var(--text-muted)] leading-relaxed">
-                Includes 3 built-in GST sample invoices plus up to 3 server-enforced guest cloud demo scans per day without login (2 requests/minute, 4 MB max payload, and 1 image per request using a short-lived 5-minute server-signed demo token; falls back automatically to local in-browser OCR when quota is reached or cloud demo infrastructure is unavailable). Signed-in workspace uploads allow up to 15 MB per cloud OCR request, up to 10 pages per PDF (20 MB client upload guard; 11+ page PDFs are rejected without silent truncation), and 30 requests/minute per account, with live TallyPrime XML and Excel (.xlsx) evaluation.
+                Includes 3 built-in GST sample invoices plus guest cloud demo access without login (up to 3 cloud scans/day and 2 requests/minute enforced server-side per hashed network address, 4 MB max payload and 1 image per request using a 5-minute in-memory server-signed token; the homepage demo widget also tracks a 3/day browser-local count). When quota is reached, cloud demo infrastructure is unavailable, or a guest file exceeds 4 MB, scans fall back automatically to local browser OCR (up to 10 pages/PDF and 20 MB upload guard in the workspace; uploaded images on the homepage demo). Signed-in workspace uploads allow 20 MB files in the browser, up to 10 pages per PDF processed sequentially (11+ page PDFs rejected without silent truncation), up to 15 MB and up to 10 images per cloud OCR request, and 30 requests/minute per account, with live TallyPrime XML and Excel (.xlsx) evaluation.
               </p>
             </div>
             <div className="space-y-1.5">
