@@ -178,10 +178,22 @@ test('3. Express production SSR injects route content via .ssr/_template.html an
       assert.equal(body.includes('<!--SSR_OUTLET-->'), false, `${badPath} must never expose raw SSR outlet`);
     }
 
-    // Legacy retired personal-finance route still returns 410 Gone + noindex, nofollow
-    const goneRes = await fetch(`${baseUrl}/schemes`);
-    assert.equal(goneRes.status, 410);
-    assert.equal(goneRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    // Retired legacy routes MUST return HTTP 410 Gone + X-Robots-Tag: noindex, nofollow + no canonical + no old copy
+    for (const gonePath of [
+      '/schemes',
+      '/blog/pm-suraksha-bima-yojana',
+      '/blog/kisan-credit-card-kcc',
+      '/calculators/budget-planner',
+    ]) {
+      const goneRes = await fetch(`${baseUrl}${gonePath}`, { redirect: 'manual' });
+      const goneHtml = await goneRes.text();
+      assert.equal(goneRes.status, 410, `${gonePath} must return HTTP 410 Gone`);
+      assert.equal(goneRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.ok(goneHtml.includes('<meta name="robots" content="noindex, nofollow" />'));
+      assert.equal(/<link\s+rel="canonical"/i.test(goneHtml), false, `${gonePath} must omit canonical`);
+      assert.equal(/<meta\s+property="og:url"/i.test(goneHtml), false, `${gonePath} must omit og:url`);
+      assert.equal(/Paisa Saarthi/i.test(goneHtml), false, `${gonePath} must not contain Paisa Saarthi branding`);
+    }
   });
 });
 

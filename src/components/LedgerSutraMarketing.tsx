@@ -2683,23 +2683,23 @@ export const LedgerSutraRouteView: React.FC<{
     </nav>
   );
 
-  // 0a. Obsolete Paisa Saarthi / Personal-Finance Routes (HTTP 410 Gone — no indiscriminate redirect)
+  // 0a. Permanently Retired Legacy Routes (HTTP 410 Gone — no indiscriminate redirect)
   if (routeAudit.routeKind === 'obsolete_gone') {
     return (
       <section className="rounded-2xl border border-amber-500/30 bg-[var(--bg-card)] p-6 sm:p-10 space-y-5 max-w-3xl">
         {renderBreadcrumb('410 Gone')}
         <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
           <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>HTTP 410 Gone · Legacy Personal-Finance Route Retired · noindex, nofollow</span>
+          <span>HTTP 410 Gone · Page Permanently Removed · noindex, nofollow</span>
         </div>
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-main)]">
-          410 Gone — Legacy Personal-Finance Page Removed
+          410 Gone — Page Permanently Removed
         </h1>
         <p className="text-sm text-[var(--text-muted)] leading-relaxed">
           The URL <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--bg-subtle)]">{cleanPath}</code>{' '}
-          belonged to an older personal-finance or scheme directory that has been permanently retired and de-indexed.{' '}
-          <strong className="text-[var(--text-main)]">{BRAND_NAME}</strong> is a dedicated B2B GST invoice OCR,
-          TallyPrime XML export, and GSTR-2B reconciliation platform built exclusively for Indian Chartered Accountants
+          has been permanently removed and de-indexed.{' '}
+          <strong className="text-[var(--text-main)]">{BRAND_NAME}</strong> focuses exclusively on GST invoice OCR,
+          GSTR-2B reconciliation, TallyPrime XML export, and accounting automation for Indian Chartered Accountants
           and tax practitioners.
         </p>
         <div className="flex flex-wrap gap-3 pt-1">

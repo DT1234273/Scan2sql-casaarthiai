@@ -18,6 +18,84 @@ const API_MAX_PAYLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 const API_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const API_RATE_LIMIT_MAX_PER_MIN = 30;
 
+const RETIRED_GONE_PREFIXES: readonly string[] = [
+  '/blog/pm-suraksha-bima-yojana',
+  '/blog/kisan-credit-card-kcc',
+  '/calculators/budget-planner',
+  '/schemes',
+  '/paisa-saarthi',
+  '/personal-finance',
+  '/loans',
+  '/mutual-funds',
+  '/emi-calculator',
+  '/credit-cards',
+  '/sip-calculator',
+  '/fd-calculator',
+  '/tax-calculator',
+  '/govt-schemes',
+  '/insurance',
+];
+
+function normalizeGonePathname(rawPath: string): string {
+  const withoutHash = String(rawPath || '/').split('#')[0].split('?')[0].trim();
+  const collapsed = withoutHash.replace(/\/+/g, '/').replace(/\/+$/, '');
+  if (!collapsed) return '/';
+  return collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
+}
+
+function isRetiredGonePath(cleanPath: string): boolean {
+  const lower = cleanPath.toLowerCase();
+  return RETIRED_GONE_PREFIXES.some(
+    (prefix) => lower === prefix || lower.startsWith(`${prefix}/`)
+  );
+}
+
+function escapeHtmlText(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderRetired410Html(cleanPath: string): string {
+  const escapedPath = escapeHtmlText(cleanPath);
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>410 Gone — Page Permanently Removed | CA Saarthi AI</title>
+    <meta name="description" content="This discontinued URL has been permanently removed. CA Saarthi AI is a dedicated B2B GST invoice OCR, TallyPrime XML, and GSTR-2B reconciliation platform for Indian Chartered Accountants." />
+    <meta name="robots" content="noindex, nofollow" />
+  </head>
+  <body style="margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b132b;color:#f8fafc;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px;">
+    <main style="max-width:640px;width:100%;background:#111c3a;border:1px solid rgba(251,191,36,0.35);border-radius:16px;padding:32px;">
+      <p style="margin:0 0 12px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#fbbf24;">
+        HTTP 410 Gone &middot; Page Permanently Removed &middot; noindex, nofollow
+      </p>
+      <h1 style="margin:0 0 12px;font-size:26px;line-height:1.25;color:#ffffff;">
+        410 Gone — Page Permanently Removed
+      </h1>
+      <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#cbd5e1;">
+        The URL <code style="background:rgba(15,23,42,0.75);padding:2px 6px;border-radius:6px;font-size:13px;color:#f8fafc;">${escapedPath}</code>
+        has been permanently removed and de-indexed. <strong>CA Saarthi AI</strong> focuses exclusively on GST invoice OCR,
+        GSTR-2B reconciliation, TallyPrime XML export, and accounting automation for Indian Chartered Accountants.
+      </p>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;">
+        <a href="https://www.casaarthiai.in/" style="display:inline-block;padding:10px 16px;border-radius:10px;background:#4f46e5;color:#ffffff;font-size:13px;font-weight:600;text-decoration:none;">
+          Go to CA Saarthi AI Homepage
+        </a>
+        <a href="https://www.casaarthiai.in/app" style="display:inline-block;padding:10px 16px;border-radius:10px;background:rgba(255,255,255,0.08);border:1px solid rgba(148,163,184,0.35);color:#f8fafc;font-size:13px;font-weight:600;text-decoration:none;">
+          Open CA Invoice OCR Workspace (/app)
+        </a>
+      </div>
+    </main>
+  </body>
+</html>`;
+}
+
 function sendSecurityResponse(res: any, secRes: ApiSecurityResponse) {
   if (secRes.headers) {
     for (const [k, v] of Object.entries(secRes.headers)) {
@@ -278,8 +356,51 @@ export function createVercelApiHandler(
 
   return async function handler(req: any, res: any) {
     const url = String(req.url || '');
-    const pathname = url.split('?')[0];
+    let pathname = url.split('?')[0];
+    let goneParam: string | null = null;
+    try {
+      const parsedUrl = new URL(url || '/', 'https://www.casaarthiai.in');
+      pathname = parsedUrl.pathname;
+      goneParam = parsedUrl.searchParams.get('__gonePath');
+    } catch {
+      pathname = url.split('?')[0] || '/';
+    }
     const method = String(req.method || 'GET').toUpperCase();
+
+    // 0. Permanently retired legacy routes rewritten here via vercel.json (HTTP 410 Gone)
+    const candidateGonePath =
+      goneParam !== null
+        ? normalizeGonePathname(goneParam)
+        : isRetiredGonePath(normalizeGonePathname(pathname))
+        ? normalizeGonePathname(pathname)
+        : null;
+
+    if (candidateGonePath && isRetiredGonePath(candidateGonePath)) {
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      }
+      if (method === 'GET' || method === 'HEAD') {
+        if (typeof res.setHeader === 'function') {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+        }
+        const html = method === 'HEAD' ? '' : renderRetired410Html(candidateGonePath);
+        if (typeof res.send === 'function') {
+          return res.status(410).send(html);
+        }
+        return res.status(410).end(html);
+      }
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('Cache-Control', 'no-store');
+      }
+      return res.status(410).json({
+        success: false,
+        error: {
+          code: 'RESOURCE_GONE',
+          message: '410 Gone — Page Permanently Removed',
+        },
+      });
+    }
 
     // 1. Handle /api/gstin/status-config
     if (pathname === '/api/gstin/status-config') {

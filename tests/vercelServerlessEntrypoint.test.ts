@@ -158,6 +158,25 @@ test('2. Compiled Vercel serverless entrypoint (api/index.ts) loads natively und
       assert.equal(extApiKey.status, 403);
       assert.equal(extApiKey.body?.error?.code, 'USE_PUBLIC_REST_ENDPOINT');
 
+      // 10. Retired legacy routes rewritten from vercel.json return HTTP 410 Gone + noindex, nofollow + no canonical
+      for (const retiredPath of [
+        '/blog/pm-suraksha-bima-yojana',
+        '/blog/kisan-credit-card-kcc',
+        '/calculators/budget-planner',
+      ]) {
+        const gone = await invoke('GET', '/api/index?__gonePath=' + encodeURIComponent(retiredPath));
+        assert.equal(gone.status, 410, retiredPath + ' must return 410 Gone');
+        assert.equal(gone.headers['x-robots-tag'], 'noindex, nofollow');
+        assert.ok(String(gone.body).includes('<meta name="robots" content="noindex, nofollow" />'));
+        assert.equal(/<link\\s+rel="canonical"/i.test(String(gone.body)), false);
+        assert.equal(/<meta\\s+property="og:url"/i.test(String(gone.body)), false);
+        assert.equal(/Paisa Saarthi/i.test(String(gone.body)), false);
+      }
+
+      // 11. Unallowlisted __gonePath cannot spoof 410 Gone
+      const spoofGone = await invoke('GET', '/api/index?__gonePath=' + encodeURIComponent('/features'));
+      assert.equal(spoofGone.status, 404);
+
       console.log('VERCEL_ESM_ENTRYPOINT_VERIFIED_OK');
     `;
 
@@ -181,4 +200,39 @@ test('2. Compiled Vercel serverless entrypoint (api/index.ts) loads natively und
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('3. vercel.json routes all retired legacy URLs to /api/index?__gonePath=... without 301-redirecting to homepage', () => {
+  const vercelCfg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'vercel.json'), 'utf8')) as {
+    redirects?: Array<{ source: string; destination: string }>;
+    rewrites?: Array<{ source: string; destination: string }>;
+  };
+
+  const rewrites = vercelCfg.rewrites ?? [];
+  const redirects = vercelCfg.redirects ?? [];
+
+  for (const retiredPath of [
+    '/blog/pm-suraksha-bima-yojana',
+    '/blog/kisan-credit-card-kcc',
+    '/calculators/budget-planner',
+  ]) {
+    assert.ok(
+      rewrites.some(
+        (rule) =>
+          rule.source === retiredPath &&
+          rule.destination === `/api/index?__gonePath=${retiredPath}`
+      ),
+      `vercel.json must rewrite ${retiredPath} to /api/index?__gonePath=${retiredPath}`
+    );
+    assert.ok(
+      !redirects.some((rule) => rule.source === retiredPath),
+      `vercel.json must not 301-redirect ${retiredPath}`
+    );
+  }
+
+  const lastRewrite = rewrites[rewrites.length - 1];
+  assert.deepEqual(lastRewrite, {
+    source: '/api/(.*)',
+    destination: '/api/index',
+  });
 });

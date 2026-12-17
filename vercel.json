@@ -55,6 +55,126 @@
   ],
   "rewrites": [
     {
+      "source": "/blog/pm-suraksha-bima-yojana",
+      "destination": "/api/index?__gonePath=/blog/pm-suraksha-bima-yojana"
+    },
+    {
+      "source": "/blog/pm-suraksha-bima-yojana/:rest*",
+      "destination": "/api/index?__gonePath=/blog/pm-suraksha-bima-yojana/:rest*"
+    },
+    {
+      "source": "/blog/kisan-credit-card-kcc",
+      "destination": "/api/index?__gonePath=/blog/kisan-credit-card-kcc"
+    },
+    {
+      "source": "/blog/kisan-credit-card-kcc/:rest*",
+      "destination": "/api/index?__gonePath=/blog/kisan-credit-card-kcc/:rest*"
+    },
+    {
+      "source": "/calculators/budget-planner",
+      "destination": "/api/index?__gonePath=/calculators/budget-planner"
+    },
+    {
+      "source": "/calculators/budget-planner/:rest*",
+      "destination": "/api/index?__gonePath=/calculators/budget-planner/:rest*"
+    },
+    {
+      "source": "/schemes",
+      "destination": "/api/index?__gonePath=/schemes"
+    },
+    {
+      "source": "/schemes/:rest*",
+      "destination": "/api/index?__gonePath=/schemes/:rest*"
+    },
+    {
+      "source": "/paisa-saarthi",
+      "destination": "/api/index?__gonePath=/paisa-saarthi"
+    },
+    {
+      "source": "/paisa-saarthi/:rest*",
+      "destination": "/api/index?__gonePath=/paisa-saarthi/:rest*"
+    },
+    {
+      "source": "/personal-finance",
+      "destination": "/api/index?__gonePath=/personal-finance"
+    },
+    {
+      "source": "/personal-finance/:rest*",
+      "destination": "/api/index?__gonePath=/personal-finance/:rest*"
+    },
+    {
+      "source": "/loans",
+      "destination": "/api/index?__gonePath=/loans"
+    },
+    {
+      "source": "/loans/:rest*",
+      "destination": "/api/index?__gonePath=/loans/:rest*"
+    },
+    {
+      "source": "/mutual-funds",
+      "destination": "/api/index?__gonePath=/mutual-funds"
+    },
+    {
+      "source": "/mutual-funds/:rest*",
+      "destination": "/api/index?__gonePath=/mutual-funds/:rest*"
+    },
+    {
+      "source": "/emi-calculator",
+      "destination": "/api/index?__gonePath=/emi-calculator"
+    },
+    {
+      "source": "/emi-calculator/:rest*",
+      "destination": "/api/index?__gonePath=/emi-calculator/:rest*"
+    },
+    {
+      "source": "/credit-cards",
+      "destination": "/api/index?__gonePath=/credit-cards"
+    },
+    {
+      "source": "/credit-cards/:rest*",
+      "destination": "/api/index?__gonePath=/credit-cards/:rest*"
+    },
+    {
+      "source": "/sip-calculator",
+      "destination": "/api/index?__gonePath=/sip-calculator"
+    },
+    {
+      "source": "/sip-calculator/:rest*",
+      "destination": "/api/index?__gonePath=/sip-calculator/:rest*"
+    },
+    {
+      "source": "/fd-calculator",
+      "destination": "/api/index?__gonePath=/fd-calculator"
+    },
+    {
+      "source": "/fd-calculator/:rest*",
+      "destination": "/api/index?__gonePath=/fd-calculator/:rest*"
+    },
+    {
+      "source": "/tax-calculator",
+      "destination": "/api/index?__gonePath=/tax-calculator"
+    },
+    {
+      "source": "/tax-calculator/:rest*",
+      "destination": "/api/index?__gonePath=/tax-calculator/:rest*"
+    },
+    {
+      "source": "/govt-schemes",
+      "destination": "/api/index?__gonePath=/govt-schemes"
+    },
+    {
+      "source": "/govt-schemes/:rest*",
+      "destination": "/api/index?__gonePath=/govt-schemes/:rest*"
+    },
+    {
+      "source": "/insurance",
+      "destination": "/api/index?__gonePath=/insurance"
+    },
+    {
+      "source": "/insurance/:rest*",
+      "destination": "/api/index?__gonePath=/insurance/:rest*"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index"
     }

@@ -1249,11 +1249,14 @@ export const REDIRECT_ROUTE_MAP: Record<string, string> = {
 };
 
 /**
- * Obsolete "Paisa Saarthi" / B2C personal-finance route prefixes that previously existed
- * on the domain (e.g. /schemes?page=48) and have NO relevant replacement on a B2B CA GST platform.
- * Served with HTTP 410 Gone + X-Robots-Tag: noindex, nofollow (Option B in Task 2).
+ * Retired legacy route prefixes and exact non-CA URLs that previously existed
+ * on the domain and have NO relevant replacement on CA Saarthi AI.
+ * Served with HTTP 410 Gone + X-Robots-Tag: noindex, nofollow (never 301-redirected).
  */
 export const OBSOLETE_PERSONAL_FINANCE_PREFIXES: string[] = [
+  '/blog/pm-suraksha-bima-yojana',
+  '/blog/kisan-credit-card-kcc',
+  '/calculators/budget-planner',
   '/schemes',
   '/paisa-saarthi',
   '/personal-finance',
@@ -1291,7 +1294,7 @@ export function resolveRouteAudit(rawUrlOrPath: string): RouteAuditResolution {
 
   const hasDisallowedQueryParams = /(?:^|&)(?:page|p|sort|filter|category|tag|q|search)=/i.test(queryPart);
 
-  // 1. Check obsolete Paisa Saarthi / personal-finance routes (e.g. /schemes, /schemes?page=48)
+  // 1. Check retired legacy / off-topic routes (e.g. /blog/pm-suraksha-bima-yojana, /schemes?page=48)
   for (const prefix of OBSOLETE_PERSONAL_FINANCE_PREFIXES) {
     if (lowerPath === prefix || lowerPath.startsWith(`${prefix}/`)) {
       return {
@@ -1466,9 +1469,9 @@ export function resolvePageSeoMetadata(rawUrlOrPath: string): {
     return {
       cleanPath,
       canonicalUrl: '',
-      title: `410 Gone — Legacy Personal Finance Page Removed | ${BRAND_NAME}`,
-      h1: '410 Gone — Legacy Personal-Finance Page Removed',
-      description: `This legacy personal-finance or scheme directory URL has been permanently removed. ${BRAND_NAME} is a B2B GST invoice OCR, TallyPrime XML, and GSTR-2B platform for Indian CA firms.`,
+      title: `410 Gone — Page Permanently Removed | ${BRAND_NAME}`,
+      h1: '410 Gone — Page Permanently Removed',
+      description: `This discontinued URL has been permanently removed. ${BRAND_NAME} is a dedicated B2B GST invoice OCR, TallyPrime XML, and GSTR-2B reconciliation platform for Indian Chartered Accountants.`,
       breadcrumbName: '410 Gone',
       robots: 'noindex, nofollow',
       statusCode: 410,
@@ -2614,8 +2617,8 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
     ssrBodyHtml = `<div id="prerendered-route-shell">
       ${sharedNavHtml}
       <main>
-        <h1>410 Gone — Legacy Personal-Finance Page Removed</h1>
-        <p>This legacy personal-finance or government scheme directory URL (${escapeHtmlAttr(cleanPath)}) has been permanently retired. <a href="/">Return to ${escapeHtmlAttr(BRAND_NAME)} Homepage</a>.</p>
+        <h1>410 Gone — Page Permanently Removed</h1>
+        <p>This discontinued URL (${escapeHtmlAttr(cleanPath)}) has been permanently removed. ${escapeHtmlAttr(BRAND_NAME)} focuses exclusively on GST invoice OCR, GSTR-2B reconciliation, TallyPrime XML, and accounting automation. <a href="/">Return to ${escapeHtmlAttr(BRAND_NAME)} Homepage</a>.</p>
       </main>
       ${sharedFooterHtml}
     </div>`;

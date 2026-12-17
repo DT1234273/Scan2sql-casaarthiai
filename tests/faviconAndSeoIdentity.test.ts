@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   resolvePageSeoMetadata,
+  resolveRouteAudit,
   buildJsonLdGraph,
   getPrerenderedSeoHtml,
+  getCanonicalSitemapEntries,
+  RESOURCE_ARTICLES,
   API_DOCS_SPEC,
   HOMEPAGE_FAQS,
   PRACTICE_PRICING_PLANS,
@@ -246,4 +249,78 @@ test('privacy, security, terms, and FAQs accurately disclose dual guest quota tr
   assert.ok(privacyText.includes('rawText / extractedText'), '/privacy must disclose persistent storage of extracted records and rawText / extractedText');
   assert.ok(faqText.includes('rawText / extractedText'), 'FAQs must disclose persistent storage of extracted records and rawText / extractedText');
 });
+
+test('retired Paisa Saarthi / personal-finance pages return HTTP 410 Gone, are absent from sitemap/nav/blog/JSON-LD, and preserve CA Saarthi AI routes', () => {
+  const retiredPaths = [
+    '/blog/pm-suraksha-bima-yojana',
+    '/blog/kisan-credit-card-kcc',
+    '/calculators/budget-planner',
+  ];
+
+  const sitemapEntries = getCanonicalSitemapEntries();
+  const sitemapLocs = sitemapEntries.map((entry) => entry.loc);
+  const publicSitemapXml = fs.readFileSync(path.join(PUBLIC_DIR, 'sitemap.xml'), 'utf-8');
+  const articleSlugs = new Set(RESOURCE_ARTICLES.map((a) => a.slug));
+
+  for (const retiredPath of retiredPaths) {
+    // 1. Both clean and query-string variants resolve as 410 Gone without redirectTo
+    for (const candidateUrl of [retiredPath, `${retiredPath}/`, `${retiredPath}?utm_source=legacy`]) {
+      const audit = resolveRouteAudit(candidateUrl);
+      assert.equal(audit.routeKind, 'obsolete_gone', `${candidateUrl} must resolve to obsolete_gone`);
+      assert.equal(audit.statusCode, 410, `${candidateUrl} must return status 410`);
+      assert.equal(audit.robots, 'noindex, nofollow', `${candidateUrl} must return noindex, nofollow`);
+      assert.equal(audit.redirectTo, undefined, `${candidateUrl} must NOT 301-redirect to homepage`);
+    }
+
+    // 2. SEO metadata & prerendered shell omit canonical/hreflang/og:url and obsolete Paisa Saarthi wording
+    const seo = resolvePageSeoMetadata(retiredPath);
+    assert.equal(seo.statusCode, 410);
+    assert.equal(seo.robots, 'noindex, nofollow');
+    assert.equal(seo.canonicalUrl, '');
+    assert.equal(seo.redirectTo, undefined);
+    assert.ok(!/Paisa Saarthi/i.test(`${seo.title} ${seo.h1} ${seo.description}`));
+
+    const prerender = getPrerenderedSeoHtml(retiredPath);
+    assert.equal(prerender.statusCode, 410);
+    assert.equal(prerender.robots, 'noindex, nofollow');
+    assert.equal(prerender.canonicalUrl, '');
+    assert.equal(prerender.hreflangHtml, '');
+    assert.ok(!/Paisa Saarthi|Suraksha Bima|Kisan Credit Card|Budget Planner/i.test(`${prerender.title} ${prerender.description}`));
+    assert.ok(!/Suraksha Bima|Kisan Credit Card|Budget Planner/i.test(prerender.ssrBodyHtml));
+
+    // 3. Structured data contains no BlogPosting / Calculator SoftwareApplication for retired URL
+    const graphObj = buildJsonLdGraph(retiredPath) as { '@graph': Array<Record<string, unknown>> };
+    const graphTypes = graphObj['@graph'].map((node) => node['@type']);
+    assert.ok(!graphTypes.includes('BlogPosting'), `${retiredPath} must not emit BlogPosting JSON-LD`);
+
+    // 4. Excluded from canonical sitemap and XML sitemap and blog catalog
+    assert.ok(!sitemapLocs.some((loc) => loc.includes(retiredPath)), `${retiredPath} must be absent from canonical sitemap`);
+    assert.ok(!publicSitemapXml.includes(retiredPath), `${retiredPath} must be absent from public/sitemap.xml`);
+  }
+
+  // Ensure retired blog slugs are absent from RESOURCE_ARTICLES and XML sitemap has zero legacy slugs
+  assert.equal(articleSlugs.has('pm-suraksha-bima-yojana'), false);
+  assert.equal(articleSlugs.has('kisan-credit-card-kcc'), false);
+  assert.ok(!/pm-suraksha-bima-yojana|kisan-credit-card-kcc|budget-planner|paisa-saarthi/i.test(publicSitemapXml));
+
+  // Verify legitimate CA Saarthi AI routes & GST blog articles remain 200 indexable
+  const preservedCaRoutes = [
+    '/',
+    '/hi',
+    '/features',
+    '/pricing',
+    '/blog',
+    '/blog/how-to-import-purchase-invoices-into-tallyprime-from-pdf',
+    '/blog/gstr-2b-reconciliation-in-excel-step-by-step',
+    '/gst-invoice-to-tally',
+    '/api-docs',
+  ];
+  for (const caRoute of preservedCaRoutes) {
+    const seo = resolvePageSeoMetadata(caRoute);
+    assert.equal(seo.statusCode, 200, `${caRoute} must remain 200 OK`);
+    assert.equal(seo.robots, 'index, follow', `${caRoute} must remain index, follow`);
+    assert.ok(seo.canonicalUrl.startsWith('https://www.casaarthiai.in'), `${caRoute} must retain canonical URL`);
+  }
+});
+
 
