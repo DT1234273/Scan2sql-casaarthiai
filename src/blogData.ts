@@ -364,14 +364,14 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
     category: 'GST Technology',
     readTime: '9 min read',
     publishedDate: '2026-10-18',
-    modifiedDate: '2026-12-03',
+    modifiedDate: '2026-12-18',
     summary:
       'Explore how modern hybrid OCR engines combine PDF coordinate extraction, 2.0x High-DPI image preprocessing, e-invoice QR code cross-checking, and Indian GST rules to parse complex tax invoices.',
     keyTakeaways: [
-      'Traditional OCR struggles with multi-column GST tables unless paired with X/Y coordinate reconstruction and fixed-point decimal reconciliation.',
+      'Traditional OCR struggles with multi-column GST tables unless paired with X/Y coordinate reconstruction and BigInt fixed-point decimal reconciliation.',
       'Automated 15-digit GSTIN Mod-36 checksum validation and 37-state code lookup catch OCR character confusions (such as 0 vs O, 1 vs I, or 8 vs B).',
-      'Independent e-invoice QR code decoding cross-checks Seller GSTIN, Buyer GSTIN, Invoice Number, Date, and Grand Total against printed OCR text (with QR signature status explicitly marked unverified).',
-      'Sequential multi-page PDF processing supports up to 10 pages per file with per-page retry and local Tesseract (eng+hin) fallback.',
+      'Independent e-invoice QR code decoding via `jsqr` cross-checks Seller GSTIN, Buyer GSTIN, Invoice Number, Date, and Grand Total against printed OCR text—blocking save on QR/OCR mismatch while keeping QR signature status marked unverified.',
+      'Workspace PDF scanning processes up to 10 pages sequentially (20 MB file upload guard, per-page retry, partial-failure visibility, and local Tesseract `eng+hin` fallback), whereas unauthenticated guest cloud demos are capped at 4 MB, 1 image per request, and 3 cloud scans/day.',
     ],
     sections: [
       {
@@ -384,14 +384,22 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
       {
         heading: '2. How Hybrid Coordinate + Vision OCR + QR Evidence Solves GST Extraction',
         paragraphs: [
-          'CA Saarthi AI uses a multi-layered extraction and verification architecture tailored to Indian GST documents: for digital ERP PDFs, it extracts exact X/Y coordinates from the PDF text layer and groups text fragments into horizontal baseline buckets. For scanned PDFs (up to 10 pages per document) and camera photos, it renders pages sequentially at 2.0x High-DPI, normalizes luminance contrast, and combines AI Vision with browser Tesseract.js (`eng+hin`) fallback.',
-          'When a page carries an e-invoice QR code, CA Saarthi AI decodes the QR payload independently via `jsqr`, classifies whether it is an NIC IRP e-invoice candidate or a UPI payment QR, and compares the decoded fields against printed OCR values—blocking save if a QR/OCR mismatch is detected until a reviewer verifies the field.',
+          'CA Saarthi AI uses a multi-layered extraction and verification architecture tailored to Indian GST documents: for digital ERP PDFs, it extracts exact X/Y coordinates from the PDF text layer and groups text fragments into horizontal baseline buckets. For scanned PDFs and camera photos in the workspace, pages are rendered sequentially at 2.0x High-DPI, normalized for luminance contrast, and processed with AI Vision plus per-page transient retry, explicit per-page failure visibility if a page cannot be decoded, and local browser Tesseract.js (`eng+hin`) fallback.',
+          'Workflow limits differ between signed-in workspace scanning and unauthenticated guest demos: signed-in workspace sessions support a 20 MB file upload guard and sequential processing of up to 10 pages per PDF (rejecting 11+ page PDFs without silent truncation, up to 15 MB per cloud request and 30 requests/minute per account). By contrast, the unauthenticated guest cloud demo is limited to 4 MB and 1 image per request (3 cloud scans/day and 2 requests/minute enforced server-side) before falling back to local browser Tesseract.js (`eng+hin`) OCR—which handles up to 10 pages/PDF in the workspace or uploaded images on the homepage demo.',
+          'When a page carries a QR code, CA Saarthi AI decodes the QR payload independently via `jsqr`, classifies whether it is an NIC IRP e-invoice candidate or a UPI payment QR, and compares decoded fields against printed OCR values. QR cryptographic signatures remain unverified (`QR decoded — signature not verified`), and any detected QR/OCR mismatch blocks saving or approval until a reviewer inspects and resolves the conflicting field.',
         ],
         checklist: [
           'Validates 2-digit State Code against all 37 Indian GST states and Union Territories plus Mod-36 check digit.',
           'Verifies embedded 10-character PAN format and entity constitution code inside the 15-character GSTIN.',
-          'Reconciles line-item Qty × Rate − Discount = Taxable Value and Taxable + CGST + SGST + IGST + Cess + Round-Off = Grand Total using exact BigInt fixed-point math.',
-          'Measures real field-level extraction accuracy on your own client files using the built-in Ground-Truth Accuracy Test benchmark tool.',
+          'Reconciles line-item Qty × Rate − Discount = Taxable Value and Taxable + CGST + SGST + IGST + Cess + Round-Off = Grand Total using BigInt fixed-point math.',
+        ],
+      },
+      {
+        heading: '3. Checking Header Field Matches in Workspace > QA & API Keys',
+        paragraphs: [
+          'Instead of publishing unverified accuracy percentages, CA Saarthi AI provides a built-in Ground-Truth Accuracy Test inside `Workspace > QA & API Keys`. You can import a ground-truth spreadsheet in `.xlsx`, `.xls`, or `.csv` format (or download the `.xlsx` template) and compare it against your saved Master Sheet records.',
+          'The tool evaluates six header fields per invoice: Invoice Number (using normalized invoice-number comparison), Bill Date (`YYYY-MM-DD`), Seller GSTIN, Taxable Subtotal, Tax Amount, and Grand Total. Monetary values (`subtotal`, `taxAmount`, and `grandTotal`) are checked with a `±₹1` tolerance (`±₹1.00`) against the saved Master Sheet records, and results can be exported to `.xlsx`.',
+          'Keep the scope and limitations of this check in mind: because comparisons run against saved Master Sheet bills rather than an immutable pre-edit OCR snapshot, any manual edits you save to Master Sheet records will affect the comparison results. In addition, line-item accuracy, individual tax splits (CGST, SGST, IGST, and Cess), false-acceptance rates, and review rates are NOT currently measured by this tool.',
         ],
       },
     ],
@@ -400,6 +408,11 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
         question: 'Can OCR read both English and Hindi text on the same bill?',
         answer:
           'Yes, when configured with bilingual English + Devanagari (`eng+hin`) language models, the engine can read bilingual shop headers and item descriptions.',
+      },
+      {
+        question: 'What does the Ground-Truth Accuracy Test in Workspace > QA & API Keys measure?',
+        answer:
+          'It imports a `.xlsx`, `.xls`, or `.csv` ground-truth sheet and compares six header fields—Invoice Number (normalized), Bill Date, Seller GSTIN, Taxable Subtotal, Tax Amount, and Grand Total (with `±₹1` monetary tolerance)—against saved Master Sheet records. Manual edits saved to Master Sheet rows affect the comparison, and line-item accuracy, individual tax splits (CGST/SGST/IGST/Cess), false-acceptance rates, and review rates are not currently measured.',
       },
       {
         question: 'How can an Indian SMB or CA firm make old paper invoices searchable?',
