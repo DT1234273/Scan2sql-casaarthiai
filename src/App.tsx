@@ -95,6 +95,7 @@ import {
   BillApprovalStatus,
   BillAuditTrailEntry,
   ExtendedInvoiceFields,
+  RawOcrHeaderSnapshot,
 } from './caWorkspaceTypes';
 import {
   EMPTY_EXTENDED_EDITOR_STATE,
@@ -106,6 +107,10 @@ import {
   buildReopenedBillEditorState,
   mergeBillExtendedFieldsForDuplicate,
   parseEditorNumberInput,
+  createRawOcrHeaderSnapshot,
+  cloneImmutableRawOcrSnapshot,
+  preserveRawOcrSnapshot,
+  filterBillsByClientWorkspace,
 } from './extendedInvoiceFields';
 import {
   TallyExportModal,
@@ -296,6 +301,8 @@ export interface NoSQLBillRecord {
   portCode?: string;
   /** Separate field-level extraction provenance & review metadata (does not alter accounting fields) */
   fieldEvidence?: FieldEvidenceMap;
+  /** Immutable pre-edit OCR snapshot of the six benchmarked header fields (never overwritten by edits) */
+  rawOcrSnapshot?: RawOcrHeaderSnapshot;
 }
 
 export interface SavedDocumentRecord {
@@ -869,6 +876,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setFieldEvidence(next);
   }, []);
 
+  // Immutable pre-edit raw OCR header snapshot (kept separate from editable form state)
+  const rawOcrSnapshotRef = useRef<RawOcrHeaderSnapshot | null>(null);
+
   const markManualFieldChange = useCallback(
     (fieldKey: string, previousValue: unknown, nextValue: unknown) => {
       const updated = recordManualFieldEdit({
@@ -1274,6 +1284,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setInspectedBatchItem(null);
     applyExtendedEditorState({ ...EMPTY_EXTENDED_EDITOR_STATE });
     applyFieldEvidenceState({});
+    rawOcrSnapshotRef.current = null;
   }, [applyExtendedEditorState, applyFieldEvidenceState]);
 
   const handleSwitchActiveClient = useCallback(
@@ -1304,7 +1315,17 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
       if (guestBillsToMigrate.length > 0 || guestDocsToMigrate.length > 0) {
         await Promise.all([
-          ...guestBillsToMigrate.map((b) => saveBillToUserAccount(user.uid, b, activeClientId)),
+          ...guestBillsToMigrate.map((b) => {
+            const resolvedClientId =
+              b.clientId?.trim() ||
+              b.extraHeaderFields?.clientId?.trim() ||
+              DEFAULT_CLIENT_ID;
+            return saveBillToUserAccount(
+              user.uid,
+              b.clientId === resolvedClientId ? b : { ...b, clientId: resolvedClientId },
+              resolvedClientId
+            );
+          }),
           ...guestDocsToMigrate.map((d) => saveDocumentToUserAccount(user.uid, d, activeClientId)),
         ]);
         try {
@@ -1448,9 +1469,18 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         discountBasis?: LineItemDiscountBasis;
       },
       shouldAutoSaveToMaster: boolean,
-      options?: { isSameDraftRescan?: boolean; draftKey?: string; forceNeedsReview?: boolean }
+      options?: {
+        isSameDraftRescan?: boolean;
+        draftKey?: string;
+        forceNeedsReview?: boolean;
+        rawOcrSnapshot?: RawOcrHeaderSnapshot;
+      }
     ) => {
       const isSameDraft = Boolean(options?.isSameDraftRescan);
+      const nextRawOcrSnapshot = isSameDraft
+        ? cloneImmutableRawOcrSnapshot(rawOcrSnapshotRef.current) ?? null
+        : cloneImmutableRawOcrSnapshot(options?.rawOcrSnapshot) ?? null;
+      rawOcrSnapshotRef.current = nextRawOcrSnapshot;
       const nextExtended = mergeExtendedFieldsForEditor({
         extracted: result.extendedFields || {},
         current: currentExtendedStateRef.current,
@@ -1605,6 +1635,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           ],
           ...persistedExtended,
           ...(Object.keys(nextFieldEvidence).length > 0 ? { fieldEvidence: nextFieldEvidence } : {}),
+          ...(nextRawOcrSnapshot ? { rawOcrSnapshot: nextRawOcrSnapshot } : {}),
         };
         const normalizedInv = newBill.invoiceNumber.trim().toLowerCase();
         const normalizedShop = newBill.shopName.trim().toLowerCase();
@@ -2086,6 +2117,16 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
           isSameDraftRescan,
           draftKey,
           forceNeedsReview: effectiveCompletedWithWarnings,
+          rawOcrSnapshot: createRawOcrHeaderSnapshot({
+            source: 'cloud_ocr',
+            fileName,
+            invoiceNumber: resolvedInvNo,
+            billDate: resolvedBillDate,
+            sellerGstin: resolvedSellerGstin,
+            subtotal: subtotalVal,
+            taxAmount: totalTax,
+            grandTotal: grandTotalVal,
+          }),
         }
       );
 
@@ -2214,6 +2255,16 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         isSameDraftRescan,
         draftKey,
         forceNeedsReview: true,
+        rawOcrSnapshot: createRawOcrHeaderSnapshot({
+          source: 'local_fallback',
+          fileName,
+          invoiceNumber: fallbackParsed.invoiceNumber || '',
+          billDate: fallbackParsed.billDate || '',
+          sellerGstin: fallbackParsed.sellerGstin || '',
+          subtotal: fallbackParsed.subtotal || 0,
+          taxAmount: fallbackParsed.taxAmount || 0,
+          grandTotal: fallbackParsed.grandTotal || 0,
+        }),
       }
     );
 
@@ -3361,6 +3412,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     const autoNeedsReview = reviewRouting.autoNeedsReview;
     const initialApproval: BillApprovalStatus = reviewRouting.initialApproval;
 
+    const preservedRawSnapshot = cloneImmutableRawOcrSnapshot(rawOcrSnapshotRef.current);
     const newBill: NoSQLBillRecord = {
       id: `BILL-${Date.now()}`,
       clientId: activeClientId,
@@ -3399,12 +3451,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       ],
       ...editorStateToBillExtendedFields(currentExtendedEditorState),
       ...(Object.keys(fieldEvidence).length > 0 ? { fieldEvidence } : {}),
+      ...(preservedRawSnapshot ? { rawOcrSnapshot: preservedRawSnapshot } : {}),
     };
 
     // Check savedBills collection for any existing bill with the same invoiceNumber and shopName
     const normalizedInv = resolvedInvoiceNumber.trim().toLowerCase();
     const normalizedShop = resolvedShopName.trim().toLowerCase();
-    const matchingBills = savedBills.filter(
+    const matchingBills = filterBillsByClientWorkspace(savedBills, activeClientId).filter(
       (b) =>
         b.invoiceNumber.trim().toLowerCase() === normalizedInv &&
         b.shopName.trim().toLowerCase() === normalizedShop
@@ -3469,8 +3522,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         ? [existingBill.rawText, newBill.rawText].filter(Boolean).join('\n\n--- MERGED BILL ---\n\n')
         : existingBill.rawText;
 
+    const { rawOcrSnapshot: _discardExistingSnapshot, ...existingBillWithoutSnapshot } = existingBill;
+    const preservedExistingSnapshot = preserveRawOcrSnapshot(existingBill.rawOcrSnapshot);
     const mergedRecord: NoSQLBillRecord = {
-      ...existingBill,
+      ...existingBillWithoutSnapshot,
       sellerGstin: newBill.sellerGstin || existingBill.sellerGstin,
       buyerName: newBill.buyerName || existingBill.buyerName,
       buyerGstin: newBill.buyerGstin || existingBill.buyerGstin,
@@ -3494,6 +3549,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         );
         return mergedEv && Object.keys(mergedEv).length > 0 ? { fieldEvidence: mergedEv } : {};
       })(),
+      ...(preservedExistingSnapshot ? { rawOcrSnapshot: preservedExistingSnapshot } : {}),
     };
 
     savedBillsRef.current = savedBillsRef.current.map((b) => (b.id === existingBill.id ? mergedRecord : b));
@@ -3519,10 +3575,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       return;
     }
     const { newBill, existingBill } = pendingDuplicateSave;
+    const { rawOcrSnapshot: _discardIncomingSnapshot, ...newBillWithoutSnapshot } = newBill;
+    const preservedExistingSnapshot = preserveRawOcrSnapshot(existingBill.rawOcrSnapshot);
     const updatedRecord: NoSQLBillRecord = {
-      ...newBill,
+      ...newBillWithoutSnapshot,
       id: existingBill.id,
       createdAt: existingBill.createdAt,
+      ...(preservedExistingSnapshot ? { rawOcrSnapshot: preservedExistingSnapshot } : {}),
     };
     savedBillsRef.current = savedBillsRef.current.map((b) => (b.id === existingBill.id ? updatedRecord : b));
     setSavedBills((prev) => prev.map((b) => (b.id === existingBill.id ? updatedRecord : b)));
@@ -3566,6 +3625,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   const activeSelectedColumnDefs = useMemo(
     () => allAvailableColumns.filter((c) => selectedColumnKeys.includes(c.key)),
     [allAvailableColumns, selectedColumnKeys]
+  );
+
+  const workspaceScopedBills = useMemo(
+    () => filterBillsByClientWorkspace(savedBills, activeClientId),
+    [savedBills, activeClientId]
   );
 
   const filteredBills = useMemo(() => {
@@ -4174,6 +4238,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     setExtractedText(reopened.extractedText);
     applyExtendedEditorState(reopened.extendedEditorState);
     applyFieldEvidenceState(reopened.fieldEvidence);
+    rawOcrSnapshotRef.current = reopened.rawOcrSnapshot ?? null;
     setIsTallyModalOpen(false);
     setActiveTab('scanner');
     showToast(`Loaded "${target.invoiceNumber}" into Scanner Editor for correction.`);
@@ -8241,7 +8306,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         {/* ===================================================================== */}
         {activeTab === 'accuracy_api' && (
           <AccuracyAndApiPanel
-            bills={savedBills}
+            bills={workspaceScopedBills}
             apiKeys={apiKeys}
             isLoggedIn={Boolean(currentUser)}
             onGenerateApiKey={async (label) => {

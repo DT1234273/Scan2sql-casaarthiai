@@ -1556,8 +1556,10 @@ export function decodeFieldEvidenceFromWire(raw: unknown): FieldEvidenceMap | un
  * Strips fieldEvidence from a bill clone when exporting accounting JSON files
  * so accounting export data contracts remain 100% unchanged.
  */
-export function stripFieldEvidenceForAccountingExport(bill: NoSQLBillRecord): Omit<NoSQLBillRecord, 'fieldEvidence'> {
-  const { fieldEvidence: _omitted, ...cleanBill } = bill;
+export function stripFieldEvidenceForAccountingExport(
+  bill: NoSQLBillRecord
+): Omit<NoSQLBillRecord, 'fieldEvidence' | 'rawOcrSnapshot'> {
+  const { fieldEvidence: _omitted, rawOcrSnapshot: _omittedSnapshot, ...cleanBill } = bill;
   return {
     ...cleanBill,
     items: Array.isArray(cleanBill.items)

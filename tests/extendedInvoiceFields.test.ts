@@ -2,11 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { NoSQLBillRecord } from '../src/App';
 import { DEFAULT_CLIENT_ID, DEFAULT_TALLY_SETTINGS } from '../src/caWorkspaceTypes';
+import * as XLSX from 'xlsx';
+import type { AccuracyGroundTruthRow } from '../src/caWorkspaceTypes';
 import {
   ALL_EXTENDED_INVOICE_FIELD_KEYS,
   EMPTY_EXTENDED_EDITOR_STATE,
   billRecordToExtendedEditorState,
   buildFirestoreBillRecordPayload,
+  buildReopenedBillEditorState,
+  cloneImmutableRawOcrSnapshot,
+  createRawOcrHeaderSnapshot,
   editorStateToBillExtendedFields,
   extractExtendedFieldsFromBackendResponse,
   filterBillsByClientWorkspace,
@@ -15,7 +20,14 @@ import {
   parseEditorNumberInput,
   parseFirestoreBillDocument,
   parseSafeIsoDate,
+  preserveRawOcrSnapshot,
 } from '../src/extendedInvoiceFields';
+import { stripFieldEvidenceForAccountingExport } from '../src/fieldEvidence';
+import { cleanBillForAccountingExport } from '../src/lineItemReconciliation';
+import {
+  buildAccuracyReportWorkbook,
+  evaluateExtractionAccuracy,
+} from '../src/gstr2bReconciliation';
 import {
   generateTallyPrimeXml,
   validateBillsForTallyExport,
@@ -622,4 +634,511 @@ test('11. Tally XML export prioritizes top-level Day 2 extended fields (includin
   assert.equal(voucherXml.includes('Freight &amp; Other Charges'), false);
   assert.equal(voucherXml.includes('-250.00'), false);
 });
+
+test('12. Immutable raw OCR snapshot resists mutation and stays preserved across reopen, repeated saves, and duplicate merge/replace', () => {
+  const snapshot = createRawOcrHeaderSnapshot({
+    source: 'cloud_ocr',
+    capturedAt: '2026-12-18T10:00:00.000Z',
+    fileName: 'synth_inv_01.pdf',
+    invoiceNumber: 'INV/RAW-01',
+    billDate: '2026-12-01',
+    sellerGstin: '27aaaaa0000a1z5',
+    subtotal: 1000,
+    taxAmount: 180,
+    grandTotal: 1180,
+  });
+
+  assert.equal(Object.isFrozen(snapshot), true);
+  assert.equal(snapshot.sellerGstin, '27AAAAA0000A1Z5');
+  assert.throws(() => {
+    (snapshot as any).invoiceNumber = 'MUTATED';
+  }, TypeError);
+
+  const editedBill = makeSyntheticBill({
+    id: 'BILL-SNAP-01',
+    fileName: 'synth_inv_01.pdf',
+    invoiceNumber: 'INV-FIXED-01',
+    billDate: '2026-12-02',
+    sellerGstin: '29BBBBB1111B1Z2',
+    subtotal: 1200,
+    taxAmount: 216,
+    grandTotal: 1416,
+    rawOcrSnapshot: snapshot,
+  });
+
+  // Reopen preserves original snapshot unchanged
+  const reopened = buildReopenedBillEditorState(editedBill);
+  assert.deepEqual(reopened.rawOcrSnapshot, snapshot);
+  assert.equal(Object.isFrozen(reopened.rawOcrSnapshot), true);
+
+  // Incoming snapshot on repeated save / merge / replace never overwrites existing snapshot
+  const replacementAttempt = createRawOcrHeaderSnapshot({
+    source: 'local_fallback',
+    capturedAt: '2026-12-18T11:00:00.000Z',
+    fileName: 'synth_inv_01.pdf',
+    invoiceNumber: 'INV-OVERWRITE',
+    billDate: '2026-12-05',
+    sellerGstin: '29BBBBB1111B1Z2',
+    subtotal: 9999,
+    taxAmount: 0,
+    grandTotal: 9999,
+  });
+  const preserved = preserveRawOcrSnapshot(editedBill.rawOcrSnapshot, replacementAttempt);
+  assert.deepEqual(preserved, snapshot);
+
+  // Historical bill without snapshot stays undefined even if incoming draft carries a snapshot
+  const historicalPreserved = preserveRawOcrSnapshot(undefined, replacementAttempt);
+  assert.equal(historicalPreserved, undefined);
+  assert.equal(cloneImmutableRawOcrSnapshot({ v: 99, invoiceNumber: 'BAD' }), undefined);
+});
+
+test('13. Firestore codec round-trips __rawOcr inside extraHeaderFieldsJson (exact 27 keys, <= 10000 chars, never leaked) and export cleaners strip rawOcrSnapshot', () => {
+  const snapshot = createRawOcrHeaderSnapshot({
+    source: 'cloud_ocr',
+    capturedAt: '2026-12-18T10:05:00.000Z',
+    fileName: 'codec_test.pdf',
+    invoiceNumber: 'SYN-RAW-77',
+    billDate: '2026-12-10',
+    sellerGstin: '27AAAAA0000A1Z5',
+    subtotal: 2500.5,
+    taxAmount: 450.09,
+    grandTotal: 2950.59,
+  });
+
+  const bill = makeSyntheticBill({
+    id: 'BILL-CODEC-SNAP',
+    fileName: 'codec_test.pdf',
+    invoiceNumber: 'SYN-EDITED-77',
+    extraHeaderFields: {
+      CustomNote: 'A'.repeat(1200),
+      CostCenter: 'B'.repeat(1200),
+    },
+    rawOcrSnapshot: snapshot,
+  });
+
+  const { billId, payload } = buildFirestoreBillRecordPayload(
+    'uid_synthetic_ca_01',
+    'CLIENT-A',
+    bill,
+    'SYNCED_AT'
+  );
+  assert.equal(Object.keys(payload).length, 27);
+  assert.ok(payload.extraHeaderFieldsJson.length <= 10000);
+
+  const hydrated = parseFirestoreBillDocument(
+    billId,
+    payload as unknown as Record<string, unknown>
+  );
+  assert.deepEqual(hydrated.rawOcrSnapshot, snapshot);
+  assert.equal(hydrated.invoiceNumber, 'SYN-EDITED-77');
+  assert.equal('__rawOcr' in hydrated.extraHeaderFields, false);
+
+  // Oversized custom headers must still keep __rawOcr intact
+  const bigHeaderBill = makeSyntheticBill({
+    id: 'BILL-CODEC-BIG',
+    extraHeaderFields: {
+      Huge1: 'X'.repeat(4500),
+      Huge2: 'Y'.repeat(4500),
+      Huge3: 'Z'.repeat(4500),
+    },
+    rawOcrSnapshot: snapshot,
+  });
+  const bigPayload = buildFirestoreBillRecordPayload(
+    'uid_synthetic_ca_01',
+    'CLIENT-A',
+    bigHeaderBill,
+    'SYNCED_AT'
+  );
+  assert.ok(bigPayload.payload.extraHeaderFieldsJson.length <= 10000);
+  const bigHydrated = parseFirestoreBillDocument(
+    bigPayload.billId,
+    bigPayload.payload as unknown as Record<string, unknown>
+  );
+  assert.deepEqual(bigHydrated.rawOcrSnapshot, snapshot);
+
+  // Accounting export cleaners strip internal rawOcrSnapshot
+  const stripped = stripFieldEvidenceForAccountingExport(hydrated);
+  assert.equal('rawOcrSnapshot' in stripped, false);
+  const cleaned = cleanBillForAccountingExport(hydrated);
+  assert.equal('rawOcrSnapshot' in cleaned, false);
+});
+
+test('14. Dual-mode evaluateExtractionAccuracy distinguishes pre-edit OCR errors from post-edit fixes and preserves normalization + ±₹1 tolerance', () => {
+  const groundTruth: AccuracyGroundTruthRow[] = [
+    {
+      fileName: 'inv_corrected.pdf',
+      invoiceNumber: 'INV/2026-001',
+      billDate: '2026-12-01',
+      sellerGstin: '27AAAAA0000A1Z5',
+      subtotal: 1000,
+      taxAmount: 180,
+      grandTotal: 1180,
+    },
+    {
+      fileName: 'inv_historical.pdf',
+      invoiceNumber: 'HIST-002',
+      billDate: '2026-12-02',
+      sellerGstin: '29BBBBB1111B1Z2',
+      subtotal: 2000,
+      taxAmount: 360,
+      grandTotal: 2360,
+    },
+  ];
+
+  // Bill 1: OCR misread invoiceNumber and grandTotal, then user manually corrected both
+  const billCorrected = makeSyntheticBill({
+    id: 'BILL-CORR',
+    fileName: 'inv_corrected.pdf',
+    invoiceNumber: '00INV-2026-001', // normalized match!
+    billDate: '2026-12-01',
+    sellerGstin: '27AAAAA0000A1Z5',
+    subtotal: 1000.75, // within ±₹1.00 tolerance!
+    taxAmount: 179.25, // within ±₹1.00 tolerance!
+    grandTotal: 1180.5, // within ±₹1.00 tolerance!
+    rawOcrSnapshot: createRawOcrHeaderSnapshot({
+      source: 'cloud_ocr',
+      capturedAt: '2026-12-18T09:00:00.000Z',
+      fileName: 'inv_corrected.pdf',
+      invoiceNumber: 'INV-BAD-999',
+      billDate: '2026-12-01',
+      sellerGstin: '27AAAAA0000A1Z5',
+      subtotal: 1000.5, // within ±₹1.00
+      taxAmount: 180,
+      grandTotal: 1150, // outside ±₹1.00
+    }),
+  });
+
+  // Bill 2: Historical record without rawOcrSnapshot
+  const billHistorical = makeSyntheticBill({
+    id: 'BILL-HIST',
+    fileName: 'inv_historical.pdf',
+    invoiceNumber: 'HIST-002',
+    billDate: '2026-12-02',
+    sellerGstin: '29BBBBB1111B1Z2',
+    subtotal: 2000,
+    taxAmount: 360,
+    grandTotal: 2360,
+  });
+
+  const orig = evaluateExtractionAccuracy(
+    groundTruth,
+    [billCorrected, billHistorical],
+    'original_ocr'
+  );
+  const reviewed = evaluateExtractionAccuracy(
+    groundTruth,
+    [billCorrected, billHistorical],
+    'reviewed_master'
+  );
+
+  // Original OCR matches billCorrected by fileName, exposes the 2 pre-edit OCR errors (4/6 = 66.7%),
+  // and excludes historical bill from the denominator (evaluatedCount === 1, unavailableCount === 1)
+  assert.equal(orig.summary.totalGroundTruthRows, 2);
+  assert.equal(orig.summary.evaluatedCount, 1);
+  assert.equal(orig.summary.unavailableCount, 1);
+  assert.equal(orig.rows[0].comparisonStatus, 'matched');
+  assert.equal(orig.rows[0].fields.invoiceNumber.match, false);
+  assert.equal(orig.rows[0].fields.invoiceNumber.actual, 'INV-BAD-999');
+  assert.equal(orig.rows[0].fields.subtotal.match, true);
+  assert.equal(orig.rows[0].fields.grandTotal.match, false);
+  assert.equal(orig.rows[0].rowScorePercent, 66.7);
+  assert.equal(orig.fieldAccuracy.overall, 66.7);
+
+  // Historical bill must NEVER substitute edited values in original_ocr mode
+  assert.equal(orig.rows[1].comparisonStatus, 'snapshot_unavailable');
+  assert.equal(orig.rows[1].snapshotAvailable, false);
+  assert.equal(orig.rows[1].matchedBillFound, true);
+  assert.equal(orig.rows[1].fields.invoiceNumber.actual, null);
+  assert.equal(orig.rows[1].fields.grandTotal.actual, null);
+  assert.equal(orig.rows[1].rowScorePercent, null);
+
+  // Reviewed Master Sheet sees 100% after normalization, ±₹1 tolerance, and manual correction
+  assert.equal(reviewed.summary.unavailableCount, 0);
+  assert.equal(reviewed.fieldAccuracy.overall, 100);
+
+  // When ALL ground-truth rows lack snapshots, original_ocr returns null scores
+  const allUnavailable = evaluateExtractionAccuracy([groundTruth[1]], [billHistorical], 'original_ocr');
+  assert.equal(allUnavailable.summary.evaluatedCount, 0);
+  assert.equal(allUnavailable.summary.unavailableCount, 1);
+  assert.equal(allUnavailable.fieldAccuracy.overall, null);
+  assert.equal(allUnavailable.fieldAccuracy.invoiceNumber, null);
+
+  // Client workspace isolation prevents cross-client snapshot leakage
+  const clientABill = makeSyntheticBill({
+    id: 'BILL-ISO-A',
+    clientId: DEFAULT_CLIENT_ID,
+    fileName: 'iso_a.pdf',
+    rawOcrSnapshot: billCorrected.rawOcrSnapshot,
+  });
+  const clientBBill = makeSyntheticBill({
+    id: 'BILL-ISO-B',
+    clientId: 'CLIENT-B',
+    fileName: 'iso_b.pdf',
+    rawOcrSnapshot: createRawOcrHeaderSnapshot({
+      source: 'local_fallback',
+      fileName: 'iso_b.pdf',
+      invoiceNumber: 'B-01',
+      billDate: '2026-12-03',
+      sellerGstin: '29BBBBB1111B1Z2',
+      subtotal: 500,
+      taxAmount: 90,
+      grandTotal: 590,
+    }),
+  });
+  const onlyClientA = filterBillsByClientWorkspace([clientABill, clientBBill], DEFAULT_CLIENT_ID);
+  assert.deepEqual(onlyClientA.map((b) => b.id), ['BILL-ISO-A']);
+  const onlyClientB = filterBillsByClientWorkspace([clientABill, clientBBill], 'CLIENT-B');
+  assert.deepEqual(onlyClientB.map((b) => b.id), ['BILL-ISO-B']);
+
+  // Excel workbook exports separate labelled sheets and never writes edited values for unavailable rows
+  const wb = buildAccuracyReportWorkbook({
+    originalOcrReport: orig,
+    reviewedMasterReport: reviewed,
+  });
+  assert.deepEqual(wb.SheetNames, [
+    'Original_OCR_Summary',
+    'Original_OCR_Results',
+    'Reviewed_Master_Summary',
+    'Reviewed_Master_Results',
+  ]);
+  const origSheetRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+    wb.Sheets['Original_OCR_Results']
+  );
+  assert.equal(origSheetRows[1]['Comparison Status'], 'Unavailable (no raw OCR snapshot)');
+  assert.equal(origSheetRows[1]['Original OCR Inv No'], 'Unavailable (no raw OCR snapshot)');
+  assert.equal(origSheetRows[1]['Row Score (%)'], 'N/A');
+  assert.equal(origSheetRows[0]['Original OCR Inv No'], 'INV-BAD-999');
+});
+
+test('15. Manual-save duplicate detection isolates candidates by active client workspace while preserving same-client matching', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const rootDir = process.cwd();
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf-8');
+
+  // Extract handleSaveCurrentToMasterSheet body to verify it filters by activeClientId before matching
+  const saveFnStart = appSrc.indexOf('const handleSaveCurrentToMasterSheet =');
+  assert.ok(saveFnStart > 0, 'handleSaveCurrentToMasterSheet must exist in src/App.tsx');
+  const saveFnEnd = appSrc.indexOf('const handleMergePendingIntoExistingBill =', saveFnStart);
+  assert.ok(saveFnEnd > saveFnStart);
+  const saveFnSrc = appSrc.slice(saveFnStart, saveFnEnd);
+
+  assert.ok(
+    saveFnSrc.includes('filterBillsByClientWorkspace(savedBills, activeClientId).filter('),
+    'handleSaveCurrentToMasterSheet must scope duplicate candidates using filterBillsByClientWorkspace(savedBills, activeClientId)'
+  );
+  assert.equal(
+    /const matchingBills = savedBills\.filter\(/.test(saveFnSrc),
+    false,
+    'handleSaveCurrentToMasterSheet must not search unscoped savedBills for duplicates'
+  );
+  assert.ok(saveFnSrc.includes('b.invoiceNumber.trim().toLowerCase() === normalizedInv'));
+  assert.ok(saveFnSrc.includes('b.shopName.trim().toLowerCase() === normalizedShop'));
+
+  // Behavioral check: identical invoice number & shop name across Client A, legacy (missing clientId), and Client B
+  const findManualSaveMatches = (
+    bills: NoSQLBillRecord[],
+    activeClientId: string,
+    invoiceNumber: string,
+    shopName: string
+  ) => {
+    const normalizedInv = invoiceNumber.trim().toLowerCase();
+    const normalizedShop = shopName.trim().toLowerCase();
+    return filterBillsByClientWorkspace(bills, activeClientId).filter(
+      (b) =>
+        b.invoiceNumber.trim().toLowerCase() === normalizedInv &&
+        b.shopName.trim().toLowerCase() === normalizedShop
+    );
+  };
+
+  const billClientA = makeSyntheticBill({
+    id: 'BILL-DUP-A',
+    clientId: DEFAULT_CLIENT_ID,
+    invoiceNumber: 'INV-SHARED-100',
+    shopName: 'Synthetic Shared Vendor',
+  });
+  const billLegacyNoClient = makeSyntheticBill({
+    id: 'BILL-DUP-LEGACY',
+    clientId: undefined,
+    invoiceNumber: 'INV-SHARED-100',
+    shopName: 'Synthetic Shared Vendor',
+  });
+  const existingBills = [billClientA, billLegacyNoClient];
+
+  // Saving the same invoice number + shop name in Client B must NOT match Client A or legacy default records
+  assert.equal(
+    findManualSaveMatches(existingBills, 'CLIENT-B', 'INV-SHARED-100', 'Synthetic Shared Vendor').length,
+    0
+  );
+
+  // Saving within Client A (DEFAULT_CLIENT_ID) MUST still detect existing duplicates for Merge/Overwrite
+  const sameClientMatches = findManualSaveMatches(
+    existingBills,
+    DEFAULT_CLIENT_ID,
+    ' inv-shared-100 ',
+    ' synthetic shared vendor '
+  );
+  assert.deepEqual(
+    sameClientMatches.map((b) => b.id),
+    ['BILL-DUP-A', 'BILL-DUP-LEGACY']
+  );
+
+  // Once Client B saves its own bill, Client A and Client B remain completely separate
+  const billClientB = makeSyntheticBill({
+    id: 'BILL-DUP-B',
+    clientId: 'CLIENT-B',
+    invoiceNumber: 'INV-SHARED-100',
+    shopName: 'Synthetic Shared Vendor',
+  });
+  assert.deepEqual(
+    findManualSaveMatches([...existingBills, billClientB], 'CLIENT-B', 'INV-SHARED-100', 'Synthetic Shared Vendor').map((b) => b.id),
+    ['BILL-DUP-B']
+  );
+});
+
+test('16. Guest sign-in migration preserves each bill clientId, rawOcrSnapshot, fieldEvidence, and extended fields', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const rootDir = process.cwd();
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf-8');
+
+  const migrationStart = appSrc.indexOf('const completeUserSignInMigration =');
+  assert.ok(migrationStart > 0, 'completeUserSignInMigration must exist in src/App.tsx');
+  const migrationEnd = appSrc.indexOf('setIsSignInModalOpen(false);', migrationStart);
+  assert.ok(migrationEnd > migrationStart);
+  const migrationSrc = appSrc.slice(migrationStart, migrationEnd);
+
+  assert.equal(
+    migrationSrc.includes('saveBillToUserAccount(user.uid, b, activeClientId)'),
+    false,
+    'completeUserSignInMigration must not migrate every guest bill under activeClientId'
+  );
+  assert.ok(
+    migrationSrc.includes('b.clientId?.trim()'),
+    'completeUserSignInMigration must resolve each guest bill own clientId'
+  );
+  assert.ok(
+    migrationSrc.includes('DEFAULT_CLIENT_ID'),
+    'completeUserSignInMigration must fall back to DEFAULT_CLIENT_ID when a guest bill has no clientId'
+  );
+
+  const snapshotA = createRawOcrHeaderSnapshot({
+    source: 'cloud_ocr',
+    capturedAt: '2026-12-18T12:00:00.000Z',
+    fileName: 'guest_client_a.pdf',
+    invoiceNumber: 'RAW-A-01',
+    billDate: '2026-12-01',
+    sellerGstin: '27AAAAA0000A1Z5',
+    subtotal: 1000,
+    taxAmount: 180,
+    grandTotal: 1180,
+  });
+  const snapshotB = createRawOcrHeaderSnapshot({
+    source: 'local_fallback',
+    capturedAt: '2026-12-18T12:05:00.000Z',
+    fileName: 'guest_client_b.pdf',
+    invoiceNumber: 'RAW-B-02',
+    billDate: '2026-12-02',
+    sellerGstin: '29BBBBB1111B1Z2',
+    subtotal: 2000,
+    taxAmount: 360,
+    grandTotal: 2360,
+  });
+
+  const guestBills: NoSQLBillRecord[] = [
+    makeSyntheticBill({
+      id: 'GUEST-BILL-A',
+      clientId: 'CLIENT-A',
+      invoiceNumber: 'EDITED-A-01',
+      poNumber: 'PO-A-123',
+      supplierState: 'Maharashtra',
+      otherCharges: 25,
+      approvalStatus: 'Pending Review',
+      extraHeaderFields: { CostCenter: 'CC-A' },
+      rawOcrSnapshot: snapshotA,
+      fieldEvidence: {
+        invoiceNumber: {
+          pageNumber: 1,
+          sourceLayer: 'gemini_vision',
+          evidenceSnippet: 'RAW-A-01',
+          confidenceSource: 'unavailable',
+          isCalibrated: false,
+          evidenceVerification: 'exact_text_match',
+          userEdited: true,
+          originalExtractedValue: 'RAW-A-01',
+          originalSourceLayer: 'gemini_vision',
+        },
+      },
+    }),
+    makeSyntheticBill({
+      id: 'GUEST-BILL-B',
+      clientId: 'CLIENT-B',
+      invoiceNumber: 'EDITED-B-02',
+      poNumber: 'PO-B-456',
+      supplierState: 'Karnataka',
+      rawOcrSnapshot: snapshotB,
+    }),
+    makeSyntheticBill({
+      id: 'GUEST-BILL-LEGACY',
+      clientId: undefined,
+      invoiceNumber: 'LEG-001',
+      extraHeaderFields: { LegacyNote: 'kept' },
+    }),
+    makeSyntheticBill({
+      id: 'GUEST-BILL-WHITESPACE',
+      clientId: '   ',
+      invoiceNumber: 'WS-001',
+      extraHeaderFields: { clientId: 'LEGACY-EXTRA-CLI' },
+    }),
+  ];
+
+  // Simulate migration while user is viewing CLIENT-B (activeClientId must NOT overwrite other bills)
+  const migrated = guestBills.map((b) => {
+    const resolvedClientId =
+      b.clientId?.trim() ||
+      b.extraHeaderFields?.clientId?.trim() ||
+      DEFAULT_CLIENT_ID;
+    const normalizedBill =
+      b.clientId === resolvedClientId ? b : { ...b, clientId: resolvedClientId };
+    const { billId, payload } = buildFirestoreBillRecordPayload(
+      'uid_synth_migration',
+      resolvedClientId,
+      normalizedBill,
+      'SYNCED_AT'
+    );
+    assert.equal(Object.keys(payload).length, 27);
+    assert.ok(payload.extraHeaderFieldsJson.length <= 10000);
+    return parseFirestoreBillDocument(billId, payload as unknown as Record<string, unknown>);
+  });
+
+  assert.deepEqual(
+    migrated.map((b) => ({ id: b.id, clientId: b.clientId })),
+    [
+      { id: 'GUEST-BILL-A', clientId: 'CLIENT-A' },
+      { id: 'GUEST-BILL-B', clientId: 'CLIENT-B' },
+      { id: 'GUEST-BILL-LEGACY', clientId: DEFAULT_CLIENT_ID },
+      { id: 'GUEST-BILL-WHITESPACE', clientId: 'LEGACY-EXTRA-CLI' },
+    ]
+  );
+
+  // Snapshots, extended fields, approval status, and custom headers remain completely intact
+  assert.deepEqual(migrated[0].rawOcrSnapshot, snapshotA);
+  assert.equal(migrated[0].invoiceNumber, 'EDITED-A-01');
+  assert.equal(migrated[0].poNumber, 'PO-A-123');
+  assert.equal(migrated[0].supplierState, 'Maharashtra');
+  assert.equal(migrated[0].otherCharges, 25);
+  assert.equal(migrated[0].approvalStatus, 'Pending Review');
+  assert.equal(migrated[0].extraHeaderFields.CostCenter, 'CC-A');
+  assert.equal(migrated[0].fieldEvidence?.invoiceNumber?.userEdited, true);
+  assert.equal(migrated[0].fieldEvidence?.invoiceNumber?.originalExtractedValue, 'RAW-A-01');
+
+  assert.deepEqual(migrated[1].rawOcrSnapshot, snapshotB);
+  assert.equal(migrated[1].poNumber, 'PO-B-456');
+
+  // Historical bill without snapshot stays undefined after migration
+  assert.equal(migrated[2].rawOcrSnapshot, undefined);
+  assert.equal(migrated[2].extraHeaderFields.LegacyNote, 'kept');
+});
+
+
 

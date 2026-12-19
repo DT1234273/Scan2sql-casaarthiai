@@ -2299,8 +2299,10 @@ export function serializeItemsForFirestoreJson(items: NoSQLBillItem[] | undefine
   return '[]';
 }
 
-export function cleanBillForAccountingExport(bill: NoSQLBillRecord): Omit<NoSQLBillRecord, 'fieldEvidence'> {
-  const { fieldEvidence: _omitted, ...rest } = bill;
+export function cleanBillForAccountingExport(
+  bill: NoSQLBillRecord
+): Omit<NoSQLBillRecord, 'fieldEvidence' | 'rawOcrSnapshot'> {
+  const { fieldEvidence: _omitted, rawOcrSnapshot: _omittedSnapshot, ...rest } = bill;
   return {
     ...rest,
     items: (rest.items || []).map(stripInternalLineItemMetaForExport),

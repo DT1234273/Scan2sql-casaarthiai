@@ -7,6 +7,11 @@ import type {
   ReconciliationSummary,
   AccuracyGroundTruthRow,
   AccuracyComparisonRow,
+  AccuracyComparisonMode,
+  AccuracyComparisonStatus,
+  AccuracyEvaluationResult,
+  AccuracyFieldScores,
+  RawOcrHeaderSnapshot,
 } from './caWorkspaceTypes';
 
 export function normalizeInvoiceNoForRecon(raw: string): string {
@@ -808,21 +813,50 @@ export function parseGroundTruthExcel(buffer: ArrayBuffer): {
   }
 }
 
+function getValidSnapshotFromBill(bill: NoSQLBillRecord): RawOcrHeaderSnapshot | null {
+  const snap = bill.rawOcrSnapshot;
+  if (!snap || typeof snap !== 'object') return null;
+  if (snap.v !== 1) return null;
+  if (snap.source !== 'cloud_ocr' && snap.source !== 'local_fallback') return null;
+  if (
+    typeof snap.invoiceNumber !== 'string' ||
+    typeof snap.billDate !== 'string' ||
+    typeof snap.sellerGstin !== 'string' ||
+    typeof snap.subtotal !== 'number' ||
+    !Number.isFinite(snap.subtotal) ||
+    typeof snap.taxAmount !== 'number' ||
+    !Number.isFinite(snap.taxAmount) ||
+    typeof snap.grandTotal !== 'number' ||
+    !Number.isFinite(snap.grandTotal)
+  ) {
+    return null;
+  }
+  return snap;
+}
+
+function matchesByFileOrInvoice(
+  gt: AccuracyGroundTruthRow,
+  candidateFileName: string,
+  candidateInvoiceNumber: string
+): boolean {
+  const gtFile = (gt.fileName || '').trim().toLowerCase();
+  const candFile = (candidateFileName || '').trim().toLowerCase();
+  if (gtFile && candFile && candFile.includes(gtFile)) {
+    return true;
+  }
+  const gtNormInv = normalizeInvoiceNoForRecon(gt.invoiceNumber);
+  const candNormInv = normalizeInvoiceNoForRecon(candidateInvoiceNumber);
+  if (gtNormInv && candNormInv && candNormInv === gtNormInv) {
+    return true;
+  }
+  return false;
+}
+
 export function evaluateExtractionAccuracy(
   groundTruth: AccuracyGroundTruthRow[],
-  extractedBills: NoSQLBillRecord[]
-): {
-  rows: AccuracyComparisonRow[];
-  fieldAccuracy: {
-    invoiceNumber: number;
-    billDate: number;
-    sellerGstin: number;
-    subtotal: number;
-    taxAmount: number;
-    grandTotal: number;
-    overall: number;
-  };
-} {
+  extractedBills: NoSQLBillRecord[],
+  mode: AccuracyComparisonMode = 'reviewed_master'
+): AccuracyEvaluationResult {
   const rows: AccuracyComparisonRow[] = [];
   let invHits = 0;
   let dateHits = 0;
@@ -830,30 +864,159 @@ export function evaluateExtractionAccuracy(
   let subHits = 0;
   let taxHits = 0;
   let totalHits = 0;
+  let unavailableCount = 0;
+  let unmatchedCount = 0;
 
   for (const gt of groundTruth) {
-    const matchedBill = extractedBills.find(
-      (b) =>
-        (gt.fileName && b.fileName.toLowerCase().includes(gt.fileName.toLowerCase())) ||
-        (gt.invoiceNumber &&
-          normalizeInvoiceNoForRecon(b.invoiceNumber) === normalizeInvoiceNoForRecon(gt.invoiceNumber))
-    );
+    const label = gt.fileName || gt.invoiceNumber;
 
-    const actualInv = matchedBill?.invoiceNumber || '';
-    const actualDate = matchedBill ? normalizeDateToYYYYMMDD(matchedBill.billDate) : '';
-    const actualGstin = (matchedBill?.sellerGstin || '').trim().toUpperCase();
-    const actualSub = matchedBill?.subtotal ?? 0;
-    const actualTax = matchedBill?.taxAmount ?? 0;
-    const actualTotal = matchedBill?.grandTotal ?? 0;
+    if (mode === 'original_ocr') {
+      // Match against immutable raw OCR snapshots first so bills whose invoiceNumber
+      // was manually corrected still match by original fileName or original invoiceNumber.
+      const matchedSnapshotBill = extractedBills.find((b) => {
+        const snap = getValidSnapshotFromBill(b);
+        if (!snap) return false;
+        return matchesByFileOrInvoice(gt, snap.fileName || b.fileName, snap.invoiceNumber);
+      });
+
+      if (matchedSnapshotBill) {
+        const snap = getValidSnapshotFromBill(matchedSnapshotBill)!;
+        const actualInv = snap.invoiceNumber;
+        const actualDate = normalizeDateToYYYYMMDD(snap.billDate);
+        const actualGstin = (snap.sellerGstin || '').trim().toUpperCase();
+        const actualSub = snap.subtotal;
+        const actualTax = snap.taxAmount;
+        const actualTotal = snap.grandTotal;
+
+        const invMatch =
+          normalizeInvoiceNoForRecon(gt.invoiceNumber) === normalizeInvoiceNoForRecon(actualInv);
+        const dateMatch = gt.billDate === actualDate;
+        const gstinMatch = gt.sellerGstin.trim().toUpperCase() === actualGstin;
+        const subMatch = Math.abs(gt.subtotal - actualSub) <= 1.0;
+        const taxMatch = Math.abs(gt.taxAmount - actualTax) <= 1.0;
+        const totalMatch = Math.abs(gt.grandTotal - actualTotal) <= 1.0;
+
+        if (invMatch) invHits++;
+        if (dateMatch) dateHits++;
+        if (gstinMatch) gstinHits++;
+        if (subMatch) subHits++;
+        if (taxMatch) taxHits++;
+        if (totalMatch) totalHits++;
+
+        const hits = [invMatch, dateMatch, gstinMatch, subMatch, taxMatch, totalMatch].filter(
+          Boolean
+        ).length;
+
+        rows.push({
+          fileName: label,
+          comparisonMode: 'original_ocr',
+          matchedBillFound: true,
+          snapshotAvailable: true,
+          comparisonStatus: 'matched',
+          snapshotSource: snap.source,
+          snapshotCapturedAt: snap.capturedAt,
+          fields: {
+            invoiceNumber: { expected: gt.invoiceNumber, actual: actualInv, match: invMatch },
+            billDate: { expected: gt.billDate, actual: actualDate, match: dateMatch },
+            sellerGstin: { expected: gt.sellerGstin, actual: actualGstin, match: gstinMatch },
+            subtotal: { expected: gt.subtotal, actual: actualSub, match: subMatch },
+            taxAmount: { expected: gt.taxAmount, actual: actualTax, match: taxMatch },
+            grandTotal: { expected: gt.grandTotal, actual: actualTotal, match: totalMatch },
+          },
+          rowScorePercent: Number(((hits / 6) * 100).toFixed(1)),
+        });
+        continue;
+      }
+
+      // Detect historical Master Sheet record that has no immutable raw OCR snapshot.
+      // Never substitute edited Master Sheet values and call them original OCR.
+      const historicalBillWithoutSnapshot = extractedBills.find((b) =>
+        matchesByFileOrInvoice(gt, b.fileName, b.invoiceNumber)
+      );
+
+      if (historicalBillWithoutSnapshot) {
+        unavailableCount++;
+        rows.push({
+          fileName: label,
+          comparisonMode: 'original_ocr',
+          matchedBillFound: true,
+          snapshotAvailable: false,
+          comparisonStatus: 'snapshot_unavailable',
+          fields: {
+            invoiceNumber: { expected: gt.invoiceNumber, actual: null, match: false },
+            billDate: { expected: gt.billDate, actual: null, match: false },
+            sellerGstin: { expected: gt.sellerGstin, actual: null, match: false },
+            subtotal: { expected: gt.subtotal, actual: null, match: false },
+            taxAmount: { expected: gt.taxAmount, actual: null, match: false },
+            grandTotal: { expected: gt.grandTotal, actual: null, match: false },
+          },
+          rowScorePercent: null,
+        });
+        continue;
+      }
+
+      unmatchedCount++;
+      rows.push({
+        fileName: label,
+        comparisonMode: 'original_ocr',
+        matchedBillFound: false,
+        snapshotAvailable: false,
+        comparisonStatus: 'bill_not_found',
+        fields: {
+          invoiceNumber: { expected: gt.invoiceNumber, actual: null, match: false },
+          billDate: { expected: gt.billDate, actual: null, match: false },
+          sellerGstin: { expected: gt.sellerGstin, actual: null, match: false },
+          subtotal: { expected: gt.subtotal, actual: null, match: false },
+          taxAmount: { expected: gt.taxAmount, actual: null, match: false },
+          grandTotal: { expected: gt.grandTotal, actual: null, match: false },
+        },
+        rowScorePercent: 0,
+      });
+      continue;
+    }
+
+    // 'reviewed_master' mode: compares against saved/reviewed Master Sheet values
+    const matchedBill = extractedBills.find((b) =>
+      matchesByFileOrInvoice(gt, b.fileName, b.invoiceNumber)
+    );
+    const hasSnapshot = matchedBill ? getValidSnapshotFromBill(matchedBill) !== null : false;
+    const status: AccuracyComparisonStatus = matchedBill ? 'matched' : 'bill_not_found';
+
+    if (!matchedBill) {
+      unmatchedCount++;
+      rows.push({
+        fileName: label,
+        comparisonMode: 'reviewed_master',
+        matchedBillFound: false,
+        snapshotAvailable: false,
+        comparisonStatus: status,
+        fields: {
+          invoiceNumber: { expected: gt.invoiceNumber, actual: null, match: false },
+          billDate: { expected: gt.billDate, actual: null, match: false },
+          sellerGstin: { expected: gt.sellerGstin, actual: null, match: false },
+          subtotal: { expected: gt.subtotal, actual: null, match: false },
+          taxAmount: { expected: gt.taxAmount, actual: null, match: false },
+          grandTotal: { expected: gt.grandTotal, actual: null, match: false },
+        },
+        rowScorePercent: 0,
+      });
+      continue;
+    }
+
+    const actualInv = matchedBill.invoiceNumber || '';
+    const actualDate = normalizeDateToYYYYMMDD(matchedBill.billDate);
+    const actualGstin = (matchedBill.sellerGstin || '').trim().toUpperCase();
+    const actualSub = matchedBill.subtotal ?? 0;
+    const actualTax = matchedBill.taxAmount ?? 0;
+    const actualTotal = matchedBill.grandTotal ?? 0;
 
     const invMatch =
-      Boolean(matchedBill) &&
       normalizeInvoiceNoForRecon(gt.invoiceNumber) === normalizeInvoiceNoForRecon(actualInv);
-    const dateMatch = Boolean(matchedBill) && gt.billDate === actualDate;
-    const gstinMatch = Boolean(matchedBill) && gt.sellerGstin.trim().toUpperCase() === actualGstin;
-    const subMatch = Boolean(matchedBill) && Math.abs(gt.subtotal - actualSub) <= 1.0;
-    const taxMatch = Boolean(matchedBill) && Math.abs(gt.taxAmount - actualTax) <= 1.0;
-    const totalMatch = Boolean(matchedBill) && Math.abs(gt.grandTotal - actualTotal) <= 1.0;
+    const dateMatch = gt.billDate === actualDate;
+    const gstinMatch = gt.sellerGstin.trim().toUpperCase() === actualGstin;
+    const subMatch = Math.abs(gt.subtotal - actualSub) <= 1.0;
+    const taxMatch = Math.abs(gt.taxAmount - actualTax) <= 1.0;
+    const totalMatch = Math.abs(gt.grandTotal - actualTotal) <= 1.0;
 
     if (invMatch) invHits++;
     if (dateMatch) dateHits++;
@@ -862,11 +1025,16 @@ export function evaluateExtractionAccuracy(
     if (taxMatch) taxHits++;
     if (totalMatch) totalHits++;
 
-    const hits = [invMatch, dateMatch, gstinMatch, subMatch, taxMatch, totalMatch].filter(Boolean).length;
+    const hits = [invMatch, dateMatch, gstinMatch, subMatch, taxMatch, totalMatch].filter(
+      Boolean
+    ).length;
 
     rows.push({
-      fileName: gt.fileName || gt.invoiceNumber,
-      matchedBillFound: Boolean(matchedBill),
+      fileName: label,
+      comparisonMode: 'reviewed_master',
+      matchedBillFound: true,
+      snapshotAvailable: hasSnapshot,
+      comparisonStatus: status,
       fields: {
         invoiceNumber: { expected: gt.invoiceNumber, actual: actualInv, match: invMatch },
         billDate: { expected: gt.billDate, actual: actualDate, match: dateMatch },
@@ -879,74 +1047,214 @@ export function evaluateExtractionAccuracy(
     });
   }
 
-  const n = Math.max(1, groundTruth.length);
-  const pct = (hits: number) => Number(((hits / n) * 100).toFixed(1));
-  const overall = Number((((invHits + dateHits + gstinHits + subHits + taxHits + totalHits) / (n * 6)) * 100).toFixed(1));
+  const totalGroundTruthRows = groundTruth.length;
+  const evaluatedCount = totalGroundTruthRows - unavailableCount;
+
+  const fieldAccuracy: AccuracyFieldScores =
+    mode === 'original_ocr' && totalGroundTruthRows > 0 && evaluatedCount === 0
+      ? {
+          invoiceNumber: null,
+          billDate: null,
+          sellerGstin: null,
+          subtotal: null,
+          taxAmount: null,
+          grandTotal: null,
+          overall: null,
+        }
+      : (() => {
+          const denom =
+            mode === 'original_ocr'
+              ? Math.max(1, evaluatedCount)
+              : Math.max(1, totalGroundTruthRows);
+          const pct = (hits: number) => Number(((hits / denom) * 100).toFixed(1));
+          const overall = Number(
+            (((invHits + dateHits + gstinHits + subHits + taxHits + totalHits) / (denom * 6)) * 100).toFixed(1)
+          );
+          return {
+            invoiceNumber: totalGroundTruthRows === 0 ? 0 : pct(invHits),
+            billDate: totalGroundTruthRows === 0 ? 0 : pct(dateHits),
+            sellerGstin: totalGroundTruthRows === 0 ? 0 : pct(gstinHits),
+            subtotal: totalGroundTruthRows === 0 ? 0 : pct(subHits),
+            taxAmount: totalGroundTruthRows === 0 ? 0 : pct(taxHits),
+            grandTotal: totalGroundTruthRows === 0 ? 0 : pct(totalHits),
+            overall: totalGroundTruthRows === 0 ? 0 : overall,
+          };
+        })();
 
   return {
+    mode,
     rows,
-    fieldAccuracy: {
-      invoiceNumber: pct(invHits),
-      billDate: pct(dateHits),
-      sellerGstin: pct(gstinHits),
-      subtotal: pct(subHits),
-      taxAmount: pct(taxHits),
-      grandTotal: pct(totalHits),
-      overall: groundTruth.length === 0 ? 0 : overall,
+    fieldAccuracy,
+    summary: {
+      totalGroundTruthRows,
+      evaluatedCount,
+      unavailableCount,
+      unmatchedCount,
     },
   };
 }
 
+function formatScoreForExport(val: number | null): number | string {
+  return val === null ? 'N/A (no raw OCR snapshot)' : val;
+}
+
+function buildSummarySheetRows(report: AccuracyEvaluationResult, label: string) {
+  return [
+    { Metric: 'Comparison Mode', Value: label },
+    { Metric: 'Total Ground-Truth Rows', Value: report.summary.totalGroundTruthRows },
+    { Metric: 'Evaluated Rows (in denominator)', Value: report.summary.evaluatedCount },
+    { Metric: 'Unavailable (no raw OCR snapshot)', Value: report.summary.unavailableCount },
+    { Metric: 'Unmatched (bill not found)', Value: report.summary.unmatchedCount },
+    { Metric: 'Invoice Number Accuracy (%)', Value: formatScoreForExport(report.fieldAccuracy.invoiceNumber) },
+    { Metric: 'Invoice Date Accuracy (%)', Value: formatScoreForExport(report.fieldAccuracy.billDate) },
+    { Metric: 'Seller GSTIN Accuracy (%)', Value: formatScoreForExport(report.fieldAccuracy.sellerGstin) },
+    { Metric: 'Taxable Subtotal Accuracy (%)', Value: formatScoreForExport(report.fieldAccuracy.subtotal) },
+    { Metric: 'Total GST / Tax Accuracy (%)', Value: formatScoreForExport(report.fieldAccuracy.taxAmount) },
+    { Metric: 'Grand Total Accuracy (%)', Value: formatScoreForExport(report.fieldAccuracy.grandTotal) },
+    { Metric: 'OVERALL FIELD ACCURACY (%)', Value: formatScoreForExport(report.fieldAccuracy.overall) },
+  ];
+}
+
+function buildDetailSheetRows(rows: AccuracyComparisonRow[], actualColumnPrefix: string) {
+  return rows.map((r) => {
+    const isUnavailable = r.comparisonStatus === 'snapshot_unavailable';
+    const isNotFound = r.comparisonStatus === 'bill_not_found';
+    const statusLabel = isUnavailable
+      ? 'Unavailable (no raw OCR snapshot)'
+      : isNotFound
+      ? 'Bill Not Found'
+      : 'Evaluated';
+    const formatActual = (v: string | number | null): string | number => {
+      if (isUnavailable) return 'Unavailable (no raw OCR snapshot)';
+      if (isNotFound || v === null) return 'N/A';
+      return v;
+    };
+    const formatMatch = (m: boolean): string => {
+      if (isUnavailable) return 'UNAVAILABLE';
+      return m ? 'PASS' : 'FAIL';
+    };
+
+    return {
+      'File / Bill': r.fileName,
+      'Comparison Status': statusLabel,
+      'Bill Matched': r.matchedBillFound ? 'YES' : 'NO',
+      'Snapshot Available': r.snapshotAvailable ? 'YES' : 'NO',
+      ...(r.comparisonMode === 'original_ocr'
+        ? {
+            'Snapshot Source': r.snapshotSource || (isUnavailable ? 'Unavailable' : 'N/A'),
+          }
+        : {}),
+      'Expected Inv No': r.fields.invoiceNumber.expected,
+      [`${actualColumnPrefix} Inv No`]: formatActual(r.fields.invoiceNumber.actual),
+      'Inv No Match': formatMatch(r.fields.invoiceNumber.match),
+      'Expected Date': r.fields.billDate.expected,
+      [`${actualColumnPrefix} Date`]: formatActual(r.fields.billDate.actual),
+      'Date Match': formatMatch(r.fields.billDate.match),
+      'Expected GSTIN': r.fields.sellerGstin.expected,
+      [`${actualColumnPrefix} GSTIN`]: formatActual(r.fields.sellerGstin.actual),
+      'GSTIN Match': formatMatch(r.fields.sellerGstin.match),
+      'Expected Taxable': r.fields.subtotal.expected,
+      [`${actualColumnPrefix} Taxable`]: formatActual(r.fields.subtotal.actual),
+      'Taxable Match': formatMatch(r.fields.subtotal.match),
+      'Expected Tax': r.fields.taxAmount.expected,
+      [`${actualColumnPrefix} Tax`]: formatActual(r.fields.taxAmount.actual),
+      'Tax Match': formatMatch(r.fields.taxAmount.match),
+      'Expected Total': r.fields.grandTotal.expected,
+      [`${actualColumnPrefix} Total`]: formatActual(r.fields.grandTotal.actual),
+      'Total Match': formatMatch(r.fields.grandTotal.match),
+      'Row Score (%)': isUnavailable || r.rowScorePercent === null ? 'N/A' : r.rowScorePercent,
+    };
+  });
+}
+
+export function buildAccuracyReportWorkbook(params: {
+  originalOcrReport: AccuracyEvaluationResult;
+  reviewedMasterReport: AccuracyEvaluationResult;
+}): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      buildSummarySheetRows(
+        params.originalOcrReport,
+        'Original OCR Snapshot (Pre-Edit Extraction)'
+      )
+    ),
+    'Original_OCR_Summary'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      buildDetailSheetRows(params.originalOcrReport.rows, 'Original OCR')
+    ),
+    'Original_OCR_Results'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      buildSummarySheetRows(
+        params.reviewedMasterReport,
+        'Saved / Reviewed Master Sheet (Post-Edit)'
+      )
+    ),
+    'Reviewed_Master_Summary'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      buildDetailSheetRows(params.reviewedMasterReport.rows, 'Master Sheet')
+    ),
+    'Reviewed_Master_Results'
+  );
+  return wb;
+}
+
 export function exportAccuracyReportToExcel(
-  comparisonRows: AccuracyComparisonRow[],
-  fieldAccuracy: {
-    invoiceNumber: number;
-    billDate: number;
-    sellerGstin: number;
-    subtotal: number;
-    taxAmount: number;
-    grandTotal: number;
-    overall: number;
-  },
+  comparisonRowsOrReports:
+    | AccuracyComparisonRow[]
+    | {
+        originalOcrReport: AccuracyEvaluationResult;
+        reviewedMasterReport: AccuracyEvaluationResult;
+      },
+  fieldAccuracyOrFilename?: AccuracyFieldScores | string,
   filename = `CASaarthiAI_Accuracy_Test_Report_${new Date().toISOString().slice(0, 10)}.xlsx`
 ): void {
+  if (!Array.isArray(comparisonRowsOrReports)) {
+    const outName =
+      typeof fieldAccuracyOrFilename === 'string' ? fieldAccuracyOrFilename : filename;
+    const wb = buildAccuracyReportWorkbook(comparisonRowsOrReports);
+    XLSX.writeFile(wb, outName);
+    return;
+  }
+
+  const fieldAccuracy = (fieldAccuracyOrFilename && typeof fieldAccuracyOrFilename === 'object'
+    ? fieldAccuracyOrFilename
+    : {
+        invoiceNumber: 0,
+        billDate: 0,
+        sellerGstin: 0,
+        subtotal: 0,
+        taxAmount: 0,
+        grandTotal: 0,
+        overall: 0,
+      }) as AccuracyFieldScores;
+
   const wb = XLSX.utils.book_new();
   const summarySheet = XLSX.utils.json_to_sheet([
-    { Field: 'Invoice Number', 'Accuracy (%)': fieldAccuracy.invoiceNumber },
-    { Field: 'Invoice Date', 'Accuracy (%)': fieldAccuracy.billDate },
-    { Field: 'Seller GSTIN', 'Accuracy (%)': fieldAccuracy.sellerGstin },
-    { Field: 'Taxable Subtotal', 'Accuracy (%)': fieldAccuracy.subtotal },
-    { Field: 'Total GST / Tax', 'Accuracy (%)': fieldAccuracy.taxAmount },
-    { Field: 'Grand Total', 'Accuracy (%)': fieldAccuracy.grandTotal },
-    { Field: 'OVERALL FIELD ACCURACY', 'Accuracy (%)': fieldAccuracy.overall },
+    { Field: 'Invoice Number', 'Accuracy (%)': formatScoreForExport(fieldAccuracy.invoiceNumber) },
+    { Field: 'Invoice Date', 'Accuracy (%)': formatScoreForExport(fieldAccuracy.billDate) },
+    { Field: 'Seller GSTIN', 'Accuracy (%)': formatScoreForExport(fieldAccuracy.sellerGstin) },
+    { Field: 'Taxable Subtotal', 'Accuracy (%)': formatScoreForExport(fieldAccuracy.subtotal) },
+    { Field: 'Total GST / Tax', 'Accuracy (%)': formatScoreForExport(fieldAccuracy.taxAmount) },
+    { Field: 'Grand Total', 'Accuracy (%)': formatScoreForExport(fieldAccuracy.grandTotal) },
+    { Field: 'OVERALL FIELD ACCURACY', 'Accuracy (%)': formatScoreForExport(fieldAccuracy.overall) },
   ]);
   XLSX.utils.book_append_sheet(wb, summarySheet, 'Accuracy_Summary');
 
   const detailSheet = XLSX.utils.json_to_sheet(
-    comparisonRows.map((r) => ({
-      'File / Bill': r.fileName,
-      'Bill Matched': r.matchedBillFound ? 'YES' : 'NO',
-      'Expected Inv No': r.fields.invoiceNumber.expected,
-      'Extracted Inv No': r.fields.invoiceNumber.actual,
-      'Inv No Match': r.fields.invoiceNumber.match ? 'PASS' : 'FAIL',
-      'Expected Date': r.fields.billDate.expected,
-      'Extracted Date': r.fields.billDate.actual,
-      'Date Match': r.fields.billDate.match ? 'PASS' : 'FAIL',
-      'Expected GSTIN': r.fields.sellerGstin.expected,
-      'Extracted GSTIN': r.fields.sellerGstin.actual,
-      'GSTIN Match': r.fields.sellerGstin.match ? 'PASS' : 'FAIL',
-      'Expected Taxable': r.fields.subtotal.expected,
-      'Extracted Taxable': r.fields.subtotal.actual,
-      'Taxable Match': r.fields.subtotal.match ? 'PASS' : 'FAIL',
-      'Expected Tax': r.fields.taxAmount.expected,
-      'Extracted Tax': r.fields.taxAmount.actual,
-      'Tax Match': r.fields.taxAmount.match ? 'PASS' : 'FAIL',
-      'Expected Total': r.fields.grandTotal.expected,
-      'Extracted Total': r.fields.grandTotal.actual,
-      'Total Match': r.fields.grandTotal.match ? 'PASS' : 'FAIL',
-      'Row Score (%)': r.rowScorePercent,
-    }))
+    buildDetailSheetRows(comparisonRowsOrReports, 'Extracted')
   );
   XLSX.utils.book_append_sheet(wb, detailSheet, 'Invoice_Level_Results');
   XLSX.writeFile(wb, filename);
 }
+

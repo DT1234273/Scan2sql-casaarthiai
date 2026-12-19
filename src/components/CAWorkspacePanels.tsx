@@ -33,6 +33,8 @@ import {
   FirmRole,
   UserApiKeyRecord,
   AccuracyGroundTruthRow,
+  AccuracyComparisonMode,
+  AccuracyEvaluationResult,
 } from '../caWorkspaceTypes';
 import {
   validateBillsForTallyExport,
@@ -1553,6 +1555,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
   showToast,
 }) => {
   const [groundTruthRows, setGroundTruthRows] = useState<AccuracyGroundTruthRow[]>([]);
+  const [comparisonMode, setComparisonMode] = useState<AccuracyComparisonMode>('original_ocr');
   const [gtError, setGtError] = useState('');
   const [newKeyName, setNewKeyName] = useState('');
   const [justCreatedRawKey, setJustCreatedRawKey] = useState<string | null>(null);
@@ -1623,9 +1626,18 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
     XLSX.writeFile(wb, 'CASaarthiAI_GroundTruth_Template.xlsx');
   };
 
-  const accuracyReport = useMemo(() => {
-    return evaluateExtractionAccuracy(groundTruthRows, bills);
+  const originalOcrReport = useMemo<AccuracyEvaluationResult>(() => {
+    return evaluateExtractionAccuracy(groundTruthRows, bills, 'original_ocr');
   }, [groundTruthRows, bills]);
+
+  const reviewedMasterReport = useMemo<AccuracyEvaluationResult>(() => {
+    return evaluateExtractionAccuracy(groundTruthRows, bills, 'reviewed_master');
+  }, [groundTruthRows, bills]);
+
+  const activeReport =
+    comparisonMode === 'original_ocr' ? originalOcrReport : reviewedMasterReport;
+
+  const formatScore = (val: number | null) => (val === null ? 'N/A' : `${val}%`);
 
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1650,7 +1662,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               Internal Field-Level Extraction Accuracy Benchmark (Part 5.5)
             </h2>
             <p className="text-xs text-slate-400">
-              Upload a ground-truth Excel sheet against your scanned invoices to measure real field-level accuracy (Invoice No, Date, GSTIN, Taxable, Tax, Total) before making any marketing claim.
+              Upload a ground-truth spreadsheet (.xlsx/.xls/.csv) to evaluate 6 header fields (Invoice No, Date, Seller GSTIN, Taxable, Tax, Grand Total) using normalized invoice-number matching and ±₹1 monetary tolerance. Separate Original OCR Snapshot (pre-edit) scores from Saved / Reviewed Master Sheet (post-edit) scores.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1673,16 +1685,20 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
             {bills.length > 0 && (
               <button
                 onClick={handleLoadGroundTruthFromCurrentBills}
+                title="Loads current saved Master Sheet values as baseline (not independent pre-edit OCR ground truth)"
                 className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 text-xs font-semibold border border-slate-700"
               >
-                Use Current Bills as Baseline ({bills.length})
+                Use Current Master Sheet as Baseline ({bills.length})
               </button>
             )}
             <button
               onClick={() =>
-                exportAccuracyReportToExcel(accuracyReport.rows, accuracyReport.fieldAccuracy)
+                exportAccuracyReportToExcel({
+                  originalOcrReport,
+                  reviewedMasterReport,
+                })
               }
-              disabled={accuracyReport.rows.length === 0}
+              disabled={groundTruthRows.length === 0}
               className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
@@ -1691,36 +1707,152 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="inline-flex rounded-xl bg-slate-800/90 border border-slate-700 p-1">
+            <button
+              type="button"
+              onClick={() => setComparisonMode('original_ocr')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                comparisonMode === 'original_ocr'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Original OCR Snapshot (Pre-Edit)
+            </button>
+            <button
+              type="button"
+              onClick={() => setComparisonMode('reviewed_master')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                comparisonMode === 'reviewed_master'
+                  ? 'bg-amber-600 text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Saved / Reviewed Master Sheet (Post-Edit)
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Historical records saved before raw OCR snapshot capture are marked unavailable in Original OCR mode and excluded from its score denominator.
+          </p>
+        </div>
+
         {gtError && (
           <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-700 text-rose-200 text-xs">
             {gtError}
           </div>
         )}
 
-        {accuracyReport.rows.length > 0 && (
+        {groundTruthRows.length > 0 && (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-              {[
-                { label: 'Invoice No', val: accuracyReport.fieldAccuracy.invoiceNumber },
-                { label: 'Invoice Date', val: accuracyReport.fieldAccuracy.billDate },
-                { label: 'Seller GSTIN', val: accuracyReport.fieldAccuracy.sellerGstin },
-                { label: 'Taxable Value', val: accuracyReport.fieldAccuracy.subtotal },
-                { label: 'Tax Amount', val: accuracyReport.fieldAccuracy.taxAmount },
-                { label: 'Grand Total', val: accuracyReport.fieldAccuracy.grandTotal },
-                { label: 'Overall Score', val: accuracyReport.fieldAccuracy.overall },
-              ].map((m) => (
-                <div key={m.label} className="p-3 rounded-xl bg-slate-800/80 border border-slate-700">
-                  <div className="text-[11px] text-slate-400">{m.label}</div>
-                  <div className="text-xl font-bold text-emerald-400 font-mono mt-1">{m.val}%</div>
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              <div
+                className={`p-4 rounded-xl border space-y-3 ${
+                  comparisonMode === 'original_ocr'
+                    ? 'bg-indigo-950/25 border-indigo-500/60'
+                    : 'bg-slate-800/50 border-slate-700'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-indigo-200">
+                      Original OCR Extraction (Pre-Edit Snapshot)
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Evaluated: {originalOcrReport.summary.evaluatedCount}/
+                      {originalOcrReport.summary.totalGroundTruthRows} • Unavailable:{' '}
+                      {originalOcrReport.summary.unavailableCount} • Bill Not Found:{' '}
+                      {originalOcrReport.summary.unmatchedCount}
+                    </p>
+                  </div>
+                  <div className="text-xl font-bold text-indigo-300 font-mono">
+                    {formatScore(originalOcrReport.fieldAccuracy.overall)}
+                  </div>
                 </div>
-              ))}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {[
+                    { label: 'Invoice No', val: originalOcrReport.fieldAccuracy.invoiceNumber },
+                    { label: 'Invoice Date', val: originalOcrReport.fieldAccuracy.billDate },
+                    { label: 'Seller GSTIN', val: originalOcrReport.fieldAccuracy.sellerGstin },
+                    { label: 'Taxable Value', val: originalOcrReport.fieldAccuracy.subtotal },
+                    { label: 'Tax Amount', val: originalOcrReport.fieldAccuracy.taxAmount },
+                    { label: 'Grand Total', val: originalOcrReport.fieldAccuracy.grandTotal },
+                  ].map((m) => (
+                    <div
+                      key={m.label}
+                      className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-700/80"
+                    >
+                      <div className="text-[10px] text-slate-400">{m.label}</div>
+                      <div className="text-sm font-bold text-indigo-300 font-mono mt-0.5">
+                        {formatScore(m.val)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                className={`p-4 rounded-xl border space-y-3 ${
+                  comparisonMode === 'reviewed_master'
+                    ? 'bg-amber-950/20 border-amber-500/60'
+                    : 'bg-slate-800/50 border-slate-700'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-amber-200">
+                      Saved / Reviewed Master Sheet (Post-Edit)
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Includes manual edits • Evaluated: {reviewedMasterReport.summary.evaluatedCount}/
+                      {reviewedMasterReport.summary.totalGroundTruthRows} • Bill Not Found:{' '}
+                      {reviewedMasterReport.summary.unmatchedCount}
+                    </p>
+                  </div>
+                  <div className="text-xl font-bold text-amber-300 font-mono">
+                    {formatScore(reviewedMasterReport.fieldAccuracy.overall)}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {[
+                    { label: 'Invoice No', val: reviewedMasterReport.fieldAccuracy.invoiceNumber },
+                    { label: 'Invoice Date', val: reviewedMasterReport.fieldAccuracy.billDate },
+                    { label: 'Seller GSTIN', val: reviewedMasterReport.fieldAccuracy.sellerGstin },
+                    { label: 'Taxable Value', val: reviewedMasterReport.fieldAccuracy.subtotal },
+                    { label: 'Tax Amount', val: reviewedMasterReport.fieldAccuracy.taxAmount },
+                    { label: 'Grand Total', val: reviewedMasterReport.fieldAccuracy.grandTotal },
+                  ].map((m) => (
+                    <div
+                      key={m.label}
+                      className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-700/80"
+                    >
+                      <div className="text-[10px] text-slate-400">{m.label}</div>
+                      <div className="text-sm font-bold text-amber-300 font-mono mt-0.5">
+                        {formatScore(m.val)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
 
             <div className="border border-slate-800 rounded-xl overflow-x-auto">
+              <div className="px-3 py-2 bg-slate-800/70 border-b border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-white">
+                  Showing:{' '}
+                  {comparisonMode === 'original_ocr'
+                    ? 'Original OCR Snapshot (Pre-Edit Extraction)'
+                    : 'Saved / Reviewed Master Sheet (Post-Edit)'}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Export includes separate sheets for both Original OCR and Reviewed Master Sheet results.
+                </span>
+              </div>
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-800 text-slate-300">
                   <tr>
                     <th className="py-2 px-3">File / Invoice</th>
+                    <th className="py-2 px-3">Status</th>
                     <th className="py-2 px-3">Inv No Match</th>
                     <th className="py-2 px-3">Date Match</th>
                     <th className="py-2 px-3">GSTIN Match</th>
@@ -1731,34 +1863,53 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {accuracyReport.rows.map((r, i) => (
-                    <tr key={i}>
-                      <td className="py-2 px-3 font-mono text-white">
-                        {r.fileName} ({r.fields.invoiceNumber.expected})
-                      </td>
-                      <td className="py-2 px-3">
-                        {r.fields.invoiceNumber.match ? '✅' : `❌ (${r.fields.invoiceNumber.actual})`}
-                      </td>
-                      <td className="py-2 px-3">
-                        {r.fields.billDate.match ? '✅' : `❌ (${r.fields.billDate.actual})`}
-                      </td>
-                      <td className="py-2 px-3">
-                        {r.fields.sellerGstin.match ? '✅' : `❌ (${r.fields.sellerGstin.actual})`}
-                      </td>
-                      <td className="py-2 px-3">
-                        {r.fields.subtotal.match ? '✅' : `❌ (${r.fields.subtotal.actual})`}
-                      </td>
-                      <td className="py-2 px-3">
-                        {r.fields.taxAmount.match ? '✅' : `❌ (${r.fields.taxAmount.actual})`}
-                      </td>
-                      <td className="py-2 px-3">
-                        {r.fields.grandTotal.match ? '✅' : `❌ (${r.fields.grandTotal.actual})`}
-                      </td>
-                      <td className="py-2 px-3 font-bold text-indigo-300 font-mono">
-                        {r.rowScorePercent}%
-                      </td>
-                    </tr>
-                  ))}
+                  {activeReport.rows.map((r, i) => {
+                    const isUnavailable = r.comparisonStatus === 'snapshot_unavailable';
+                    const isNotFound = r.comparisonStatus === 'bill_not_found';
+                    const renderFieldCell = (field: {
+                      expected: string | number;
+                      actual: string | number | null;
+                      match: boolean;
+                    }) => {
+                      if (isUnavailable) return <span className="text-slate-500">—</span>;
+                      if (isNotFound) return <span className="text-rose-400">Not found</span>;
+                      return field.match ? '✅' : `❌ (${field.actual ?? ''})`;
+                    };
+
+                    return (
+                      <tr key={i} className={isUnavailable ? 'bg-slate-900/50 text-slate-400' : ''}>
+                        <td className="py-2 px-3 font-mono text-white">
+                          {r.fileName} ({r.fields.invoiceNumber.expected})
+                        </td>
+                        <td className="py-2 px-3 text-[11px]">
+                          {isUnavailable ? (
+                            <span className="text-amber-300 font-medium">
+                              Unavailable — no raw OCR snapshot
+                            </span>
+                          ) : isNotFound ? (
+                            <span className="text-rose-300 font-medium">Bill Not Found</span>
+                          ) : r.comparisonMode === 'original_ocr' ? (
+                            <span className="text-indigo-300">
+                              {r.snapshotSource === 'cloud_ocr' ? 'Cloud OCR' : 'Local Fallback'}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">Master Sheet</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3">{renderFieldCell(r.fields.invoiceNumber)}</td>
+                        <td className="py-2 px-3">{renderFieldCell(r.fields.billDate)}</td>
+                        <td className="py-2 px-3">{renderFieldCell(r.fields.sellerGstin)}</td>
+                        <td className="py-2 px-3">{renderFieldCell(r.fields.subtotal)}</td>
+                        <td className="py-2 px-3">{renderFieldCell(r.fields.taxAmount)}</td>
+                        <td className="py-2 px-3">{renderFieldCell(r.fields.grandTotal)}</td>
+                        <td className="py-2 px-3 font-bold font-mono text-indigo-300">
+                          {isUnavailable || r.rowScorePercent === null
+                            ? 'N/A'
+                            : `${r.rowScorePercent}%`}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

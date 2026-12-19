@@ -199,6 +199,33 @@ export interface ReconciliationSummary {
   itcAtRisk: number;
 }
 
+export type RawOcrSnapshotSource = 'cloud_ocr' | 'local_fallback';
+
+export interface RawOcrHeaderSnapshot {
+  /** Schema version tag for forward compatibility */
+  v: 1;
+  /** Extraction path that produced this immutable pre-edit snapshot */
+  source: RawOcrSnapshotSource;
+  /** Timestamp captured immediately after extraction and before any user edit */
+  capturedAt: string;
+  /** Original uploaded file name at extraction time */
+  fileName: string;
+  /** Six benchmarked header fields captured prior to any user edit */
+  invoiceNumber: string;
+  billDate: string;
+  sellerGstin: string;
+  subtotal: number;
+  taxAmount: number;
+  grandTotal: number;
+}
+
+export type AccuracyComparisonMode = 'original_ocr' | 'reviewed_master';
+
+export type AccuracyComparisonStatus =
+  | 'matched'
+  | 'snapshot_unavailable'
+  | 'bill_not_found';
+
 export interface AccuracyGroundTruthRow {
   fileName: string;
   invoiceNumber: string;
@@ -211,14 +238,43 @@ export interface AccuracyGroundTruthRow {
 
 export interface AccuracyComparisonRow {
   fileName: string;
+  comparisonMode: AccuracyComparisonMode;
   matchedBillFound: boolean;
+  snapshotAvailable: boolean;
+  comparisonStatus: AccuracyComparisonStatus;
+  snapshotSource?: RawOcrSnapshotSource;
+  snapshotCapturedAt?: string;
   fields: {
-    invoiceNumber: { expected: string; actual: string; match: boolean };
-    billDate: { expected: string; actual: string; match: boolean };
-    sellerGstin: { expected: string; actual: string; match: boolean };
-    subtotal: { expected: number; actual: number; match: boolean };
-    taxAmount: { expected: number; actual: number; match: boolean };
-    grandTotal: { expected: number; actual: number; match: boolean };
+    invoiceNumber: { expected: string; actual: string | null; match: boolean };
+    billDate: { expected: string; actual: string | null; match: boolean };
+    sellerGstin: { expected: string; actual: string | null; match: boolean };
+    subtotal: { expected: number; actual: number | null; match: boolean };
+    taxAmount: { expected: number; actual: number | null; match: boolean };
+    grandTotal: { expected: number; actual: number | null; match: boolean };
   };
-  rowScorePercent: number;
+  rowScorePercent: number | null;
+}
+
+export interface AccuracyFieldScores {
+  invoiceNumber: number | null;
+  billDate: number | null;
+  sellerGstin: number | null;
+  subtotal: number | null;
+  taxAmount: number | null;
+  grandTotal: number | null;
+  overall: number | null;
+}
+
+export interface AccuracyEvaluationSummary {
+  totalGroundTruthRows: number;
+  evaluatedCount: number;
+  unavailableCount: number;
+  unmatchedCount: number;
+}
+
+export interface AccuracyEvaluationResult {
+  mode: AccuracyComparisonMode;
+  rows: AccuracyComparisonRow[];
+  fieldAccuracy: AccuracyFieldScores;
+  summary: AccuracyEvaluationSummary;
 }

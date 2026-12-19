@@ -4,6 +4,8 @@ import {
   type BillApprovalStatus,
   type BillAuditTrailEntry,
   type ExtendedInvoiceFields,
+  type RawOcrHeaderSnapshot,
+  type RawOcrSnapshotSource,
 } from './caWorkspaceTypes';
 import {
   decodeFieldEvidenceFromWire,
@@ -436,7 +438,179 @@ const INTERNAL_EXTRA_META_KEYS = new Set([
   '__ext',
   '__ev',
   '__signedTotals',
+  '__rawOcr',
 ]);
+
+// ---------------------------------------------------------------------------
+// Immutable Pre-Edit Raw OCR Header Snapshot Helpers
+// Stored inside `extraHeaderFieldsJson` under `__rawOcr` so Firestore rules
+// remain unchanged and historical records without snapshots stay unavailable.
+// ---------------------------------------------------------------------------
+
+const VALID_RAW_OCR_SOURCES = new Set<RawOcrSnapshotSource>([
+  'cloud_ocr',
+  'local_fallback',
+]);
+
+function normalizeSnapshotMoney(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Number(num.toFixed(2));
+}
+
+function normalizeSnapshotString(value: unknown, maxLen: number): string {
+  const str = typeof value === 'string' ? value.trim() : '';
+  return str.length > maxLen ? str.slice(0, maxLen) : str;
+}
+
+/**
+ * Creates a frozen, immutable snapshot of the six benchmarked header fields
+ * immediately after OCR extraction and prior to any user edit.
+ */
+export function createRawOcrHeaderSnapshot(params: {
+  source: RawOcrSnapshotSource;
+  capturedAt?: string;
+  fileName: string;
+  invoiceNumber: string;
+  billDate: string;
+  sellerGstin: string;
+  subtotal: number;
+  taxAmount: number;
+  grandTotal: number;
+}): RawOcrHeaderSnapshot {
+  const capturedAt =
+    typeof params.capturedAt === 'string' && params.capturedAt.trim()
+      ? params.capturedAt.trim().slice(0, 32)
+      : new Date().toISOString().slice(0, 19);
+
+  return Object.freeze({
+    v: 1 as const,
+    source: VALID_RAW_OCR_SOURCES.has(params.source) ? params.source : 'local_fallback',
+    capturedAt,
+    fileName: normalizeSnapshotString(params.fileName, 200),
+    invoiceNumber: normalizeSnapshotString(params.invoiceNumber, 120),
+    billDate: normalizeSnapshotString(params.billDate, 40),
+    sellerGstin: normalizeSnapshotString(params.sellerGstin, 30).toUpperCase(),
+    subtotal: normalizeSnapshotMoney(params.subtotal),
+    taxAmount: normalizeSnapshotMoney(params.taxAmount),
+    grandTotal: normalizeSnapshotMoney(params.grandTotal),
+  });
+}
+
+/**
+ * Validates and returns a fresh frozen clone of a RawOcrHeaderSnapshot.
+ * Returns undefined for missing, malformed, or legacy non-snapshot data so
+ * historical records are never misclassified as having an original OCR snapshot.
+ */
+export function cloneImmutableRawOcrSnapshot(
+  raw: unknown
+): RawOcrHeaderSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (r.v !== 1) return undefined;
+  const source = r.source as RawOcrSnapshotSource;
+  if (!VALID_RAW_OCR_SOURCES.has(source)) return undefined;
+  if (typeof r.capturedAt !== 'string' || !r.capturedAt.trim()) return undefined;
+  if (typeof r.fileName !== 'string') return undefined;
+  if (typeof r.invoiceNumber !== 'string') return undefined;
+  if (typeof r.billDate !== 'string') return undefined;
+  if (typeof r.sellerGstin !== 'string') return undefined;
+  if (typeof r.subtotal !== 'number' || !Number.isFinite(r.subtotal)) return undefined;
+  if (typeof r.taxAmount !== 'number' || !Number.isFinite(r.taxAmount)) return undefined;
+  if (typeof r.grandTotal !== 'number' || !Number.isFinite(r.grandTotal)) return undefined;
+
+  return createRawOcrHeaderSnapshot({
+    source,
+    capturedAt: r.capturedAt,
+    fileName: r.fileName,
+    invoiceNumber: r.invoiceNumber,
+    billDate: r.billDate,
+    sellerGstin: r.sellerGstin,
+    subtotal: r.subtotal,
+    taxAmount: r.taxAmount,
+    grandTotal: r.grandTotal,
+  });
+}
+
+/**
+ * Strictly preserves an existing record's original OCR snapshot on save, edit,
+ * reopen, merge, or overwrite. If the existing record has no snapshot (historical
+ * record), it stays undefined rather than being replaced with edited values.
+ */
+export function preserveRawOcrSnapshot(
+  existingSnapshot: RawOcrHeaderSnapshot | undefined,
+  _incomingSnapshot?: RawOcrHeaderSnapshot | undefined
+): RawOcrHeaderSnapshot | undefined {
+  return cloneImmutableRawOcrSnapshot(existingSnapshot);
+}
+
+interface CompactRawOcrWire {
+  v: 1;
+  s: 'c' | 'l';
+  t: string;
+  f: string;
+  i: string;
+  d: string;
+  g: string;
+  sub: number;
+  tax: number;
+  tot: number;
+}
+
+export function encodeRawOcrSnapshotForWire(
+  snapshot: RawOcrHeaderSnapshot | undefined
+): CompactRawOcrWire | undefined {
+  const valid = cloneImmutableRawOcrSnapshot(snapshot);
+  if (!valid) return undefined;
+  return {
+    v: 1,
+    s: valid.source === 'cloud_ocr' ? 'c' : 'l',
+    t: valid.capturedAt,
+    f: valid.fileName,
+    i: valid.invoiceNumber,
+    d: valid.billDate,
+    g: valid.sellerGstin,
+    sub: valid.subtotal,
+    tax: valid.taxAmount,
+    tot: valid.grandTotal,
+  };
+}
+
+export function decodeRawOcrSnapshotFromWire(raw: unknown): RawOcrHeaderSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const e = raw as Record<string, unknown>;
+  // Support compact wire format (`s`/`t`/`f`/`i`/`d`/`g`/`sub`/`tax`/`tot`)
+  if (e.v === 1 && (e.s === 'c' || e.s === 'l')) {
+    if (
+      typeof e.t !== 'string' ||
+      !e.t.trim() ||
+      typeof e.f !== 'string' ||
+      typeof e.i !== 'string' ||
+      typeof e.d !== 'string' ||
+      typeof e.g !== 'string' ||
+      typeof e.sub !== 'number' ||
+      !Number.isFinite(e.sub) ||
+      typeof e.tax !== 'number' ||
+      !Number.isFinite(e.tax) ||
+      typeof e.tot !== 'number' ||
+      !Number.isFinite(e.tot)
+    ) {
+      return undefined;
+    }
+    return createRawOcrHeaderSnapshot({
+      source: e.s === 'c' ? 'cloud_ocr' : 'local_fallback',
+      capturedAt: e.t,
+      fileName: e.f,
+      invoiceNumber: e.i,
+      billDate: e.d,
+      sellerGstin: e.g,
+      subtotal: e.sub,
+      taxAmount: e.tax,
+      grandTotal: e.tot,
+    });
+  }
+  return cloneImmutableRawOcrSnapshot(raw);
+}
 
 export function normalizeApprovalStatusForFirestore(
   status: BillApprovalStatus | string | undefined
@@ -543,11 +717,14 @@ export function serializeExtraHeaderFieldsJson(
     }
   }
 
+  const encodedRawOcr = encodeRawOcrSnapshotForWire(bill.rawOcrSnapshot);
+
   const buildCandidate = (
     userExtras: Record<string, string>,
     ext: Partial<ExtendedInvoiceFields>,
     auditEntries: BillAuditTrailEntry[],
-    encodedEvidence?: Record<string, unknown>
+    encodedEvidence?: Record<string, unknown>,
+    includeRawOcr = true
   ): Record<string, unknown> => {
     const obj: Record<string, unknown> = {
       ...userExtras,
@@ -565,6 +742,9 @@ export function serializeExtraHeaderFieldsJson(
     }
     if (Object.keys(signedTotals).length > 0) {
       obj.__signedTotals = signedTotals;
+    }
+    if (includeRawOcr && encodedRawOcr) {
+      obj.__rawOcr = encodedRawOcr;
     }
     if (encodedEvidence && Object.keys(encodedEvidence).length > 0) {
       obj.__ev = encodedEvidence;
@@ -588,13 +768,13 @@ export function serializeExtraHeaderFieldsJson(
     includeSnippets: true,
   });
 
-  // Attempt 1: Full fidelity payload (extended fields + full field provenance + audit)
+  // Attempt 1: Full fidelity payload (extended fields + full field provenance + audit + raw OCR snapshot)
   const attempt1 = tryStringify(
-    buildCandidate(cleanUserExtras, extendedFields, auditArray, fullEvidence)
+    buildCandidate(cleanUserExtras, extendedFields, auditArray, fullEvidence, true)
   );
   if (attempt1) return attempt1;
 
-  // Attempt 2: Compact snippets (72 chars) + latest 10 audit entries
+  // Attempt 2: Compact snippets (72 chars) + latest 10 audit entries + raw OCR snapshot
   const trimmedAudit = auditArray.slice(-10);
   const compactEvidence = encodeFieldEvidenceForWire(bill.fieldEvidence, {
     maxSnippetLen: 72,
@@ -602,11 +782,11 @@ export function serializeExtraHeaderFieldsJson(
     includeSnippets: true,
   });
   const attempt2 = tryStringify(
-    buildCandidate(cleanUserExtras, extendedFields, trimmedAudit, compactEvidence)
+    buildCandidate(cleanUserExtras, extendedFields, trimmedAudit, compactEvidence, true)
   );
   if (attempt2) return attempt2;
 
-  // Attempt 3: Clamp verbose QR / address text + scalar field provenance with snippets
+  // Attempt 3: Clamp verbose QR / address text + scalar field provenance with snippets + raw OCR snapshot
   const compactExt: Partial<ExtendedInvoiceFields> = { ...extendedFields };
   if (typeof compactExt.eInvoiceQr === 'string' && compactExt.eInvoiceQr.length > 1500) {
     compactExt.eInvoiceQr = compactExt.eInvoiceQr.slice(0, 1500);
@@ -623,21 +803,25 @@ export function serializeExtraHeaderFieldsJson(
     includeSnippets: true,
   });
   const attempt3 = tryStringify(
-    buildCandidate(cleanUserExtras, compactExt, trimmedAudit.slice(-3), scalarEvidence)
+    buildCandidate(cleanUserExtras, compactExt, trimmedAudit.slice(-3), scalarEvidence, true)
   );
   if (attempt3) return attempt3;
 
-  // Attempt 4: Preserve extended fields + snippet-free provenance over oversized custom headers
+  // Attempt 4: Preserve extended fields + raw OCR snapshot + snippet-free provenance over oversized custom headers
   const minimalEvidence = encodeFieldEvidenceForWire(bill.fieldEvidence, {
     includeItemRows: false,
     includeSnippets: false,
   });
-  const attempt4 = tryStringify(buildCandidate({}, compactExt, [], minimalEvidence));
+  const attempt4 = tryStringify(buildCandidate({}, compactExt, [], minimalEvidence, true));
   if (attempt4) return attempt4;
 
-  // Attempt 5: Preserve extended fields & core metadata
-  const attempt5 = tryStringify(buildCandidate({}, compactExt, []));
+  // Attempt 5: Preserve extended fields, core metadata & immutable raw OCR snapshot
+  const attempt5 = tryStringify(buildCandidate({}, compactExt, [], undefined, true));
   if (attempt5) return attempt5;
+
+  // Attempt 6: Preserve extended fields & core metadata
+  const attempt6 = tryStringify(buildCandidate({}, compactExt, [], undefined, false));
+  if (attempt6) return attempt6;
 
   return '{}';
 }
@@ -822,6 +1006,9 @@ export function parseFirestoreBillDocument(
       : undefined;
 
   const hydratedFieldEvidence = decodeFieldEvidenceFromWire(rawExtraObj.__ev ?? d.fieldEvidence);
+  const hydratedRawOcrSnapshot = decodeRawOcrSnapshotFromWire(
+    rawExtraObj.__rawOcr ?? d.rawOcrSnapshot
+  );
   const embeddedSigned =
     rawExtraObj.__signedTotals &&
     typeof rawExtraObj.__signedTotals === 'object' &&
@@ -860,6 +1047,7 @@ export function parseFirestoreBillDocument(
     ...(auditTrail !== undefined ? { auditTrail } : {}),
     ...extendedFields,
     ...(hydratedFieldEvidence ? { fieldEvidence: hydratedFieldEvidence } : {}),
+    ...(hydratedRawOcrSnapshot ? { rawOcrSnapshot: hydratedRawOcrSnapshot } : {}),
   };
 }
 
@@ -897,6 +1085,7 @@ export function buildReopenedBillEditorState(target: NoSQLBillRecord): {
   extractedText: string;
   extendedEditorState: ExtendedInvoiceEditorState;
   fieldEvidence: FieldEvidenceMap;
+  rawOcrSnapshot: RawOcrHeaderSnapshot | null;
 } {
   const clonedEvidence: FieldEvidenceMap = {};
   if (target.fieldEvidence && typeof target.fieldEvidence === 'object') {
@@ -938,6 +1127,7 @@ export function buildReopenedBillEditorState(target: NoSQLBillRecord): {
     extractedText: target.rawText || '',
     extendedEditorState: billRecordToExtendedEditorState(target),
     fieldEvidence: clonedEvidence,
+    rawOcrSnapshot: cloneImmutableRawOcrSnapshot(target.rawOcrSnapshot) ?? null,
   };
 }
 
