@@ -503,7 +503,7 @@ export const LedgerSutraHeroBanner: React.FC<{
               <h2 className="text-sm sm:text-lg font-normal text-[var(--text-muted)] leading-relaxed max-w-2xl">
                 {hindiHome
                   ? hindiHome.subtitle
-                  : 'Bilingual AI OCR built exclusively for Indian CA firms. Scan English & Hindi bills, validate 15-digit GSTINs with Mod-36 checksums, and export directly to TallyPrime XML, SQL, or Excel with client-scoped data isolation.'}
+                  : 'Bilingual AI OCR built exclusively for Indian CA firms. Scan English & Hindi bills, validate 15-digit GSTINs with Mod-36 checksums, and export downloadable TallyPrime-importable XML, SQL, or Excel files with client-scoped data isolation.'}
               </h2>
 
               <div className="space-y-3 pt-1">
@@ -917,7 +917,7 @@ export const LedgerSutraHeroBanner: React.FC<{
                 {
                   num: '04.',
                   title: 'Developer-Friendly Exports',
-                  copy: 'Say goodbye to manual copy-pasting. Push extracted data directly into your existing systems via TallyPrime XML, SQL, JSON, or formatted XLSX files.',
+                  copy: 'Say goodbye to manual copy-pasting. Generate downloadable export files in TallyPrime-importable XML, SQL, JSON, or formatted XLSX formats. TallyPrime XML is exported as a file for import into TallyPrime—not direct posting or live synchronisation with a running TallyPrime instance.',
                 },
               ]
           ).map((pillar) => (

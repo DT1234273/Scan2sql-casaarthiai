@@ -3076,14 +3076,14 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         ${breadcrumbNavHtml}
         <h1>${escapeHtmlAttr(h1)}</h1>
         <p>${escapeHtmlAttr(hindiSpec ? hindiSpec.subtitle : description)}</p>
-        <p>Bilingual AI OCR built exclusively for Indian CA firms. Scan English &amp; Hindi bills, validate 15-digit GSTINs with Mod-36 checksums, and export directly to <a href="/gst-invoice-to-tally">TallyPrime XML</a>, <a href="/gstr-2b-reconciliation-excel">GSTR-2B Reconciliation in Excel</a>, <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>, SQL, or JSON with client-scoped data isolation.</p>
+        <p>Bilingual AI OCR built exclusively for Indian CA firms. Scan English &amp; Hindi bills, validate 15-digit GSTINs with Mod-36 checksums, and export downloadable <a href="/gst-invoice-to-tally">TallyPrime-importable XML</a>, <a href="/gstr-2b-reconciliation-excel">GSTR-2B Reconciliation in Excel</a>, <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>, SQL, or JSON files with client-scoped data isolation.</p>
         <section>
           <h2>Four Pillars Engineered for Indian Chartered Accountants</h2>
           <ul>
             <li><strong>01. 15-Digit GSTIN Validation:</strong> Automatically extracts and cross-verifies 15-digit GSTIN format, state code (01–38), PAN structure, and Mod-36 checksum before GSTR filing.</li>
             <li><strong>02. Bilingual Bill Scanner:</strong> Extract header fields, line items, and vendor details from printed English and Devanagari Hindi invoices.</li>
             <li><strong>03. Client-Scoped Data Isolation:</strong> Uploaded files are parsed in memory during OCR, while saved client workspaces and bills are isolated under per-user Firestore rules with one-click deletion.</li>
-            <li><strong>04. Developer-Friendly Exports:</strong> Push extracted data directly into your existing systems via TallyPrime XML, Zoho Books CSV, Busy Excel, SQL, JSON, or formatted XLSX files.</li>
+            <li><strong>04. Developer-Friendly Exports:</strong> Generate and export downloadable files in TallyPrime-importable XML, Zoho Books CSV, Busy Excel, SQL, JSON, or formatted XLSX formats. TallyPrime XML is exported as a file for import into TallyPrime—not direct posting or live synchronisation with a running TallyPrime instance.</li>
           </ul>
         </section>
         <section>
