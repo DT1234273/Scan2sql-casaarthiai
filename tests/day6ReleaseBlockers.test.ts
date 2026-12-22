@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   MAX_QR_DECODE_ATTEMPTS,
   QR_SIGNATURE_UNVERIFIED_STATUS,
@@ -951,6 +953,61 @@ describe('Day 6 Release Blocker Regression Suite', () => {
       completedWithWarnings: true,
     });
     assert.equal(dupOutcome.savedToMaster, false);
+  });
+
+  it('17. Workspace single and batch uploaders accept WEBP alongside JPG, JPEG, PNG, and PDF without relaxing size/payload checks', () => {
+    // Valid RIFF....WEBP magic bytes pass raster validation; HTML spoofed as WebP fails
+    const validWebpHeader = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, // RIFF
+      0x24, 0x00, 0x00, 0x00, // size
+      0x57, 0x45, 0x42, 0x50, // WEBP
+      0x56, 0x50, 0x38, 0x20, // VP8 
+      0x00, 0x00, 0x00, 0x00,
+    ]);
+    assert.equal(isValidSampleBinaryPayload(validWebpHeader, 'IMAGE'), true);
+    assert.equal(
+      isValidRasterImageDataUrl(`data:image/webp;base64,${Buffer.from(validWebpHeader).toString('base64')}`),
+      true
+    );
+    const fakeWebpHtml = Buffer.from('<!DOCTYPE html><html></html>', 'utf8');
+    assert.equal(
+      isValidRasterImageDataUrl(`data:image/webp;base64,${fakeWebpHtml.toString('base64')}`),
+      false
+    );
+
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf8');
+
+    const singleInputIdx = appSrc.indexOf('id="workspace-bill-upload-input"');
+    assert.ok(singleInputIdx > 0, 'workspace-bill-upload-input must exist');
+    const singleInputBlock = appSrc.slice(singleInputIdx, singleInputIdx + 350);
+    assert.ok(
+      singleInputBlock.includes('accept=".jpg,.jpeg,.png,.webp,.pdf"'),
+      'single uploader must accept .jpg,.jpeg,.png,.webp,.pdf'
+    );
+
+    const batchInputIdx = appSrc.indexOf('id="workspace-batch-upload-input"');
+    assert.ok(batchInputIdx > 0, 'workspace-batch-upload-input must exist');
+    const batchInputBlock = appSrc.slice(batchInputIdx, batchInputIdx + 400);
+    assert.ok(
+      batchInputBlock.includes('accept=".jpg,.jpeg,.png,.webp,.pdf"'),
+      'batch uploader must accept .jpg,.jpeg,.png,.webp,.pdf'
+    );
+    assert.ok(
+      /aria-label="[^"]*WEBP[^"]*"/.test(batchInputBlock),
+      'batch uploader aria-label must mention WEBP'
+    );
+
+    const enqueueIdx = appSrc.indexOf('const enqueueAndProcessFiles =');
+    assert.ok(enqueueIdx > 0, 'enqueueAndProcessFiles must exist');
+    const enqueueBlock = appSrc.slice(enqueueIdx, enqueueIdx + 600);
+    assert.ok(
+      enqueueBlock.includes("const allowedExts = ['jpg', 'jpeg', 'png', 'webp', 'pdf'];"),
+      'enqueueAndProcessFiles must allow webp extension'
+    );
+    assert.ok(
+      enqueueBlock.includes('file.size > 20 * 1024 * 1024'),
+      '20 MB workspace file size guard must remain unchanged'
+    );
   });
 });
 

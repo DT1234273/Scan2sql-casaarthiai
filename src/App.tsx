@@ -2863,13 +2863,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   const enqueueAndProcessFiles = async (files: File[]) => {
     if (!files || files.length === 0) return;
 
-    const allowedExts = ['jpg', 'jpeg', 'png', 'pdf'];
+    const allowedExts = ['jpg', 'jpeg', 'png', 'webp', 'pdf'];
     const validFiles: File[] = [];
 
     for (const file of files) {
       const ext = file.name.split('.').pop()?.toLowerCase() || '';
       if (!allowedExts.includes(ext)) {
-        showToast(`Skipped "${file.name}" — supported formats: PDF, JPG, JPEG, PNG.`);
+        showToast(`Skipped "${file.name}" — supported formats: PDF, JPG, JPEG, PNG, WEBP.`);
         continue;
       }
       if (file.size > 20 * 1024 * 1024) {
@@ -5460,7 +5460,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                     ref={fileInputRef}
                     type="file"
                     multiple
-                    accept=".jpg,.jpeg,.png,.pdf"
+                    accept=".jpg,.jpeg,.png,.webp,.pdf"
                     onChange={handleFileUpload}
                     className="hidden"
                   />
@@ -5524,11 +5524,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     id="workspace-batch-upload-input"
-                    aria-label="Select multiple PDF, JPG, or PNG invoices for batch processing"
+                    aria-label="Select multiple PDF, JPG, JPEG, PNG, or WEBP invoices for batch processing"
                     ref={batchFileInputRef}
                     type="file"
                     multiple
-                    accept=".jpg,.jpeg,.png,.pdf"
+                    accept=".jpg,.jpeg,.png,.webp,.pdf"
                     onChange={handleFileUpload}
                     className="hidden"
                   />
