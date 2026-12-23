@@ -100,10 +100,13 @@ export const auth = getAuth(app);
 function createFirestoreInstance() {
   const targetDbId =
     resolvedDatabaseId && resolvedDatabaseId !== '(default)' ? resolvedDatabaseId : undefined;
+  if (typeof window === 'undefined') {
+    return targetDbId ? getFirestore(app, targetDbId) : getFirestore(app);
+  }
   try {
     return targetDbId
-      ? initializeFirestore(app, { experimentalForceLongPolling: true }, targetDbId)
-      : initializeFirestore(app, { experimentalForceLongPolling: true });
+      ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, targetDbId)
+      : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
   } catch {
     return targetDbId ? getFirestore(app, targetDbId) : getFirestore(app);
   }
@@ -173,17 +176,84 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Validate connection to Firestore on boot
+// Validate connection to Firestore on boot (browser only)
+function hasRequiredFirebaseConfig(): boolean {
+  return Boolean(
+    resolvedFirebaseConfig.apiKey &&
+      resolvedFirebaseConfig.projectId &&
+      resolvedFirebaseConfig.authDomain &&
+      resolvedDatabaseId
+  );
+}
+
+async function probeFirestoreRestReachability(): Promise<
+  'reachable' | 'config_error' | 'network_blocked'
+> {
+  if (typeof fetch !== 'function') return 'network_blocked';
+  const dbSegment = encodeURIComponent(resolvedDatabaseId || '(default)');
+  const projectSegment = encodeURIComponent(resolvedFirebaseConfig.projectId);
+  const keyParam = encodeURIComponent(resolvedFirebaseConfig.apiKey);
+  const url = `https://firestore.googleapis.com/v1/projects/${projectSegment}/databases/${dbSegment}/documents/test/connection?key=${keyParam}`;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    // 200 or 403 proves the project, API key, and database exist and respond normally.
+    if (res.ok || res.status === 403) return 'reachable';
+    if (res.status === 400 || res.status === 404) return 'config_error';
+    return 'network_blocked';
+  } catch {
+    return 'network_blocked';
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (!hasRequiredFirebaseConfig()) {
+    console.error('Please check your Firebase configuration.');
+    return;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    window.addEventListener(
+      'online',
+      () => {
+        void testConnection();
+      },
+      { once: true }
+    );
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const message = error instanceof Error ? error.message : String(error);
+    const isOfflineError =
+      message.includes('the client is offline') ||
+      message.includes('Could not reach Cloud Firestore backend');
+    if (isOfflineError) {
+      const probe = await probeFirestoreRestReachability();
+      if (probe === 'config_error') {
+        console.error('Please check your Firebase configuration.');
+      } else if (probe === 'reachable') {
+        console.warn(
+          'Firestore live-sync stream timed out, though the database responded over HTTPS. Operating offline until the stream reconnects.'
+        );
+      } else {
+        console.warn(
+          'Unable to reach firestore.googleapis.com from this browser. Check your internet connection, VPN, firewall, or ad-blocker.'
+        );
+      }
     }
   }
 }
-testConnection();
+void testConnection();
 
 // Clean up any legacy localStorage fake-login token left from older builds
 if (typeof window !== 'undefined') {
