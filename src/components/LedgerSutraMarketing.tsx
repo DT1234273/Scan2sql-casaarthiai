@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Tesseract from 'tesseract.js';
 import {
   acquireGuestDemoToken,
@@ -2645,6 +2645,19 @@ export const LedgerSutraRouteView: React.FC<{
   const [contactSubmitted, setContactSubmitted] = useState(false);
   const [contactEmail, setContactEmail] = useState('');
   const [contactFirm, setContactFirm] = useState('');
+  const [contactHoneypot, setContactHoneypot] = useState('');
+  const [contactSubmitting, setContactSubmitting] = useState(false);
+  const [contactError, setContactError] = useState('');
+  const [contactFirmError, setContactFirmError] = useState('');
+  const [contactEmailError, setContactEmailError] = useState('');
+  const contactInFlightRef = useRef(false);
+  const contactFormRenderedAtRef = useRef<number>(Date.now());
+
+  useEffect(() => {
+    if (cleanPath === '/contact') {
+      contactFormRenderedAtRef.current = Date.now();
+    }
+  }, [cleanPath]);
 
   // Shared Visible Breadcrumb Strip for all non-home routes (Task 1 — Home > Section > Current Page)
   const renderBreadcrumb = (label: string, section?: { name: string; path: string }) => (
@@ -3966,7 +3979,134 @@ export const LedgerSutraRouteView: React.FC<{
 
   // 9. Contact / Demo Booking Interactive Form (/contact)
   if (cleanPath === '/contact') {
-    const isEmailInvalid = contactEmail.length > 0 && !contactEmail.includes('@');
+    const emailPattern =
+      /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,24}$/;
+    const validateContactFields = (firmValue: string, emailValue: string) => {
+      const firm = firmValue.trim().replace(/\s+/g, ' ');
+      const email = emailValue.trim().toLowerCase();
+      let firmErr = '';
+      let emailErr = '';
+
+      if (!firm) {
+        firmErr = 'Please enter your CA firm or organization name.';
+      } else if (firm.length < 2) {
+        firmErr = 'Organization name must be at least 2 characters.';
+      } else if (firm.length > 120) {
+        firmErr = 'Organization name must be 120 characters or fewer.';
+      } else if ((firm.match(/[\p{L}\p{N}]/gu) || []).length < 2) {
+        firmErr = 'Please enter a valid organization name.';
+      }
+
+      if (!email) {
+        emailErr = 'Please enter your work email address.';
+      } else if (
+        email.length < 5 ||
+        email.length > 254 ||
+        email.includes('..') ||
+        !emailPattern.test(email)
+      ) {
+        emailErr = 'Please enter a valid work email address (e.g. partner@cafirm.in).';
+      }
+
+      return { firm, email, firmErr, emailErr };
+    };
+
+    const liveEmailError =
+      contactEmailError ||
+      (contactEmail.length > 0 && !emailPattern.test(contactEmail.trim())
+        ? 'Please enter a valid work email address (e.g. partner@cafirm.in).'
+        : '');
+    const isFirmInvalid = Boolean(contactFirmError);
+    const isEmailInvalid = Boolean(liveEmailError);
+
+    const handleContactSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      if (contactInFlightRef.current || contactSubmitting) return;
+
+      setContactError('');
+      const { firm, email, firmErr, emailErr } = validateContactFields(contactFirm, contactEmail);
+      setContactFirmError(firmErr);
+      setContactEmailError(emailErr);
+      if (firmErr || emailErr) return;
+
+      contactInFlightRef.current = true;
+      setContactSubmitting(true);
+
+      try {
+        const sourcePageUrl =
+          typeof window !== 'undefined' && window.location?.href
+            ? window.location.href
+            : 'https://www.casaarthiai.in/contact';
+
+        const response = await fetch('/api/contact/demo', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            organizationName: firm,
+            workEmail: email,
+            sourcePageUrl,
+            website: contactHoneypot,
+            formRenderedAtMs: contactFormRenderedAtRef.current,
+          }),
+        });
+
+        let payload: Record<string, unknown> | null = null;
+        try {
+          const parsed = await response.json();
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            payload = parsed as Record<string, unknown>;
+          }
+        } catch {
+          payload = null;
+        }
+
+        const isConfirmedAccepted =
+          response.ok &&
+          payload?.success === true &&
+          payload?.delivered === true &&
+          typeof payload?.messageId === 'string' &&
+          payload.messageId.trim().length > 0;
+
+        if (!isConfirmedAccepted) {
+          const errObj =
+            payload?.error && typeof payload.error === 'object'
+              ? (payload.error as Record<string, unknown>)
+              : null;
+          const fieldErrors =
+            errObj?.fieldErrors && typeof errObj.fieldErrors === 'object'
+              ? (errObj.fieldErrors as Record<string, unknown>)
+              : null;
+
+          if (typeof fieldErrors?.organizationName === 'string') {
+            setContactFirmError(fieldErrors.organizationName);
+          }
+          if (typeof fieldErrors?.workEmail === 'string') {
+            setContactEmailError(fieldErrors.workEmail);
+          }
+
+          const message =
+            typeof errObj?.message === 'string' && errObj.message.trim()
+              ? errObj.message.trim()
+              : 'We could not send your request right now. Please try again or email support@casaarthiai.in directly.';
+          setContactError(message);
+          return;
+        }
+
+        setContactFirm(firm);
+        setContactEmail(email);
+        setContactSubmitted(true);
+      } catch {
+        setContactError(
+          'Network error while sending your request. Your details are still saved below — please retry or email support@casaarthiai.in directly.'
+        );
+      } finally {
+        contactInFlightRef.current = false;
+        setContactSubmitting(false);
+      }
+    };
+
     return (
       <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-6 sm:p-10 space-y-6 max-w-3xl">
         {renderBreadcrumb('Contact & Book a Demo')}
@@ -4020,21 +4160,30 @@ export const LedgerSutraRouteView: React.FC<{
             >
               <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Demo Request Recorded for {contactFirm || 'Your Practice'}</span>
+                <span>Demo Request Sent for {contactFirm || 'Your Practice'}</span>
               </div>
               <p className="text-xs text-[var(--text-muted)]">
-                We have noted {contactEmail}. You can also test Tally XML export and batch scanning immediately in our workspace below.
+                Your demo walkthrough request has been accepted for delivery to support@casaarthiai.in with your work email {contactEmail}. Our team will follow up shortly.
               </p>
             </div>
           ) : (
             <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!contactEmail.includes('@')) return;
-                setContactSubmitted(true);
-              }}
+              noValidate
+              onSubmit={handleContactSubmit}
               className="space-y-4 max-w-lg"
             >
+              <div className="hidden" aria-hidden="true">
+                <label htmlFor="contact-website">Website</label>
+                <input
+                  id="contact-website"
+                  name="website"
+                  type="text"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={contactHoneypot}
+                  onChange={(e) => setContactHoneypot(e.target.value)}
+                />
+              </div>
               <div>
                 <label
                   htmlFor="contact-firm-name"
@@ -4048,11 +4197,28 @@ export const LedgerSutraRouteView: React.FC<{
                   type="text"
                   autoComplete="organization"
                   required
+                  aria-invalid={isFirmInvalid}
+                  aria-describedby="contact-firm-feedback"
                   value={contactFirm}
-                  onChange={(e) => setContactFirm(e.target.value)}
+                  onChange={(e) => {
+                    setContactFirm(e.target.value);
+                    if (contactFirmError) setContactFirmError('');
+                    if (contactError) setContactError('');
+                  }}
                   placeholder="e.g. Sharma & Associates Chartered Accountants"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-color)] text-sm text-[var(--text-main)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
                 />
+                {contactFirmError ? (
+                  <p
+                    id="contact-firm-feedback"
+                    role="alert"
+                    className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-400"
+                  >
+                    {contactFirmError}
+                  </p>
+                ) : (
+                  <span id="contact-firm-feedback" className="sr-only" />
+                )}
               </div>
               <div>
                 <label
@@ -4070,7 +4236,11 @@ export const LedgerSutraRouteView: React.FC<{
                   aria-invalid={isEmailInvalid}
                   aria-describedby="contact-email-feedback"
                   value={contactEmail}
-                  onChange={(e) => setContactEmail(e.target.value)}
+                  onChange={(e) => {
+                    setContactEmail(e.target.value);
+                    if (contactEmailError) setContactEmailError('');
+                    if (contactError) setContactError('');
+                  }}
                   placeholder="partner@cafirm.in"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-color)] text-sm text-[var(--text-main)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
                 />
@@ -4079,15 +4249,35 @@ export const LedgerSutraRouteView: React.FC<{
                   role="alert"
                   className="min-h-[20px] mt-1 text-xs font-medium text-rose-700 dark:text-rose-400"
                 >
-                  {isEmailInvalid ? 'Please enter a valid work email address containing @.' : ''}
+                  {liveEmailError}
                 </p>
               </div>
+              {contactError ? (
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-400 space-y-1"
+                >
+                  <p className="font-semibold">{contactError}</p>
+                  <p>
+                    Direct contact:{' '}
+                    <a
+                      href="mailto:support@casaarthiai.in"
+                      className="font-semibold underline hover:opacity-90"
+                    >
+                      support@casaarthiai.in
+                    </a>
+                  </p>
+                </div>
+              ) : null}
               <div className="flex flex-wrap gap-3">
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                  disabled={contactSubmitting}
+                  aria-busy={contactSubmitting}
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
                 >
-                  Request Demo Walkthrough
+                  {contactSubmitting ? 'Sending Request...' : 'Request Demo Walkthrough'}
                 </button>
                 <a
                   href="/"

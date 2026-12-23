@@ -11,6 +11,7 @@ test('1. All relative imports/exports in Vercel serverless entrypoint graph use 
   const serverlessFiles = [
     path.join(ROOT_DIR, 'api', 'index.ts'),
     path.join(ROOT_DIR, 'src', 'server', 'apiSecurity.ts'),
+    path.join(ROOT_DIR, 'src', 'server', 'contactDemo.ts'),
     path.join(ROOT_DIR, 'src', 'server', 'ocrSecurity.ts'),
   ];
 

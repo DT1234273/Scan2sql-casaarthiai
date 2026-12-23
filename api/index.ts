@@ -13,6 +13,10 @@ import {
   type ApiSecurityResponse,
   type ApiSecurityRuntimeConfig,
 } from '../src/server/apiSecurity.js';
+import {
+  handleContactDemoRequest,
+  type ContactDemoRuntimeOptions,
+} from '../src/server/contactDemo.js';
 
 const API_MAX_PAYLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 const API_RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -322,7 +326,8 @@ Return ONLY a valid JSON object matching this exact schema:
 }
 
 export function createVercelApiHandler(
-  securityConfig: ApiSecurityRuntimeConfig = defaultApiSecurityConfig
+  securityConfig: ApiSecurityRuntimeConfig = defaultApiSecurityConfig,
+  contactDemoOptions?: ContactDemoRuntimeOptions
 ) {
   const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
@@ -479,6 +484,12 @@ export function createVercelApiHandler(
     if (pathname === '/api/demo/token') {
       const secRes = await handleDemoTokenRequest(req, securityConfig.ocr);
       return sendSecurityResponse(res, secRes);
+    }
+
+    // 4c. Contact & Book a Demo Email Delivery: POST /api/contact/demo
+    if (pathname === '/api/contact/demo') {
+      const contactRes = await handleContactDemoRequest(req, contactDemoOptions);
+      return sendSecurityResponse(res, contactRes);
     }
 
     // 5. Internal Browser OCR Workflow: POST /api/extract-document

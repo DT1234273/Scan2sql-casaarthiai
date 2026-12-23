@@ -22,6 +22,7 @@ import {
   type ApiSecurityRuntimeConfig,
   type AuthorizedExtractContext,
 } from './src/server/apiSecurity';
+import { handleContactDemoRequest } from './src/server/contactDemo';
 
 dotenv.config();
 
@@ -542,6 +543,39 @@ export function mountApiRoutes(
       message: 'Direct GSTIN verification engine active.',
     });
   });
+
+  const contactDemoJsonParser = express.json({ limit: '16kb' });
+  app.all(
+    '/api/contact/demo',
+    (req, res, next) => {
+      if (req.method !== 'POST') {
+        next();
+        return;
+      }
+      contactDemoJsonParser(req, res, (err?: { type?: string; status?: number }) => {
+        if (!err) {
+          next();
+          return;
+        }
+        const isTooLarge = err.type === 'entity.too.large' || err.status === 413;
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(isTooLarge ? 413 : 400).json({
+          success: false,
+          delivered: false,
+          error: {
+            code: isTooLarge ? 'PAYLOAD_TOO_LARGE' : 'INVALID_JSON',
+            message: isTooLarge
+              ? 'Request payload is too large.'
+              : 'Please submit a valid JSON request body.',
+          },
+        });
+      });
+    },
+    async (req, res) => {
+      const contactRes = await handleContactDemoRequest(req);
+      sendSecurityResponse(res, contactRes);
+    }
+  );
 
   app.post('/api/gstin/verify', async (req, res) => {
     const apiUrl = (process.env.GST_VERIFY_API_URL || '').trim();

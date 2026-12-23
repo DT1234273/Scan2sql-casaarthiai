@@ -44,6 +44,7 @@ export const WORKER_BOT_EMAIL = '41898282+github-actions[bot]@users.noreply.gith
 export const TRUSTED_TEST_FILES: ReadonlyArray<string> = [
   'tests/accountDeletion.test.ts',
   'tests/apiKeySecurity.test.ts',
+  'tests/contactDemo.test.ts',
   'tests/day6ReleaseBlockers.test.ts',
   'tests/einvoiceQrEvidence.test.ts',
   'tests/extendedInvoiceFields.test.ts',
@@ -53,6 +54,7 @@ export const TRUSTED_TEST_FILES: ReadonlyArray<string> = [
   'tests/invoiceBoundaryDetection.test.ts',
   'tests/lineItemReconciliation.test.ts',
   'tests/multipagePdfProcessor.test.ts',
+  'tests/ocrBenchmarkHarness.test.ts',
   'tests/ocrSecurityContainment.test.ts',
   'tests/publicExtractApi.test.ts',
   'tests/ssrTemplateExposure.test.ts',
