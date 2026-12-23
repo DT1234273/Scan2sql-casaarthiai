@@ -56,6 +56,7 @@ export const TRUSTED_TEST_FILES: ReadonlyArray<string> = [
   'tests/multipagePdfProcessor.test.ts',
   'tests/ocrBenchmarkHarness.test.ts',
   'tests/ocrSecurityContainment.test.ts',
+  'tests/productionApiBlockers.test.ts',
   'tests/publicExtractApi.test.ts',
   'tests/ssrTemplateExposure.test.ts',
   'tests/vercelServerlessEntrypoint.test.ts',

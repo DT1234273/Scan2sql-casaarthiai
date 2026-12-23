@@ -3,7 +3,9 @@ import fs from 'fs';
 import path from 'path';
 import {
   authorizeExtractDocumentRequest,
+  createDefaultOcrQuotaStore,
   type ExtractAuthorizationResult,
+  type OcrQuotaStore,
   type OcrSecurityRuntimeOptions,
 } from './ocrSecurity.js';
 
@@ -236,7 +238,7 @@ export async function verifyFirebaseIdTokenDefault(
  * Never falls back to /tmp or local nosql_store.json.
  */
 export function createUnavailableDurableApiKeyStore(
-  reason = 'Durable server-side API key storage is not configured. Configure Firebase Admin Firestore IAM or a managed durable store before enabling public REST API keys.'
+  reason = 'Durable server-side API key storage is not configured. Configure UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN before enabling public REST API keys.'
 ): DurableApiKeyStore {
   return {
     isConfigured: false,
@@ -246,6 +248,380 @@ export function createUnavailableDurableApiKeyStore(
     revokeKey: async () => ({ outcome: 'store_unavailable', reason }),
     revokeAllKeysForOwner: async () => ({ outcome: 'store_unavailable', reason }),
   };
+}
+
+const API_KEY_HASH_PREFIX = 'apikey:hash:';
+const API_KEY_OWNER_SET_PREFIX = 'apikey:owner:';
+const API_KEY_ID_INDEX_PREFIX = 'apikey:id:';
+const UPSTASH_TIMEOUT_MS = 3000;
+
+const LUA_REGISTER_API_KEY = `
+local existing = redis.call('GET', KEYS[1])
+if existing then
+  local ok, parsed = pcall(cjson.decode, existing)
+  if not ok or type(parsed) ~= 'table' then
+    return 'ERR_CORRUPT'
+  end
+  if parsed.ownerUid ~= ARGV[1] then
+    return 'FORBIDDEN'
+  end
+end
+redis.call('SET', KEYS[1], ARGV[2])
+redis.call('SADD', KEYS[2], ARGV[3])
+redis.call('SET', KEYS[3], ARGV[3])
+return 'OK'
+`;
+
+const LUA_REVOKE_API_KEY = `
+local existing = redis.call('GET', KEYS[1])
+if not existing then
+  return 'NOT_FOUND'
+end
+local ok, parsed = pcall(cjson.decode, existing)
+if not ok or type(parsed) ~= 'table' then
+  return 'ERR_CORRUPT'
+end
+if parsed.ownerUid ~= ARGV[1] then
+  return 'FORBIDDEN'
+end
+if parsed.status == 'revoked' then
+  return 'ALREADY_REVOKED'
+end
+parsed.status = 'revoked'
+parsed.revokedAt = ARGV[2]
+redis.call('SET', KEYS[1], cjson.encode(parsed))
+return 'REVOKED'
+`;
+
+function validateUpstashRestUrl(rawUrl: string): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isLocalLoopbackHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+  if (!isHttps && !isLocalLoopbackHttp) {
+    return null;
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+/**
+ * Durable Upstash Redis REST API-key store.
+ * Stores only SHA-256 key hashes and minimal metadata (never raw API keys or PII).
+ * Uses atomic Lua scripts to prevent cross-user ownership races.
+ * Fails closed (`store_unavailable`) on invalid URL, timeout, HTTP error, or Redis error.
+ */
+export function createUpstashRedisApiKeyStore(
+  restUrl: string,
+  restToken: string
+): DurableApiKeyStore {
+  const cleanUrl = validateUpstashRestUrl(restUrl);
+  const cleanToken = String(restToken || '').trim();
+  if (!cleanUrl || !cleanToken) {
+    return createUnavailableDurableApiKeyStore(
+      'Invalid UPSTASH_REDIS_REST_URL or missing UPSTASH_REDIS_REST_TOKEN.'
+    );
+  }
+  const endpointUrl = cleanUrl;
+
+  const unavailableReason =
+    'Durable Upstash Redis API key store is unreachable or returned an error. Failing closed.';
+
+  async function runCommand(
+    command: Array<string | number>
+  ): Promise<{ ok: true; result: unknown } | { ok: false }> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), UPSTASH_TIMEOUT_MS);
+    try {
+      const res = await fetch(endpointUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cleanToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(command),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) return { ok: false };
+      const json = (await res.json()) as { result?: unknown; error?: string };
+      if (!json || typeof json !== 'object') return { ok: false };
+      if (typeof json.error === 'string' && json.error.length > 0) return { ok: false };
+      return { ok: true, result: json.result };
+    } catch {
+      clearTimeout(timeout);
+      return { ok: false };
+    }
+  }
+
+  async function runPipeline(
+    commands: Array<Array<string | number>>
+  ): Promise<{ ok: true; results: Array<{ result?: unknown; error?: string }> } | { ok: false }> {
+    if (commands.length === 0) return { ok: true, results: [] };
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), UPSTASH_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${cleanUrl}/pipeline`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cleanToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(commands),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) return { ok: false };
+      const json = await res.json();
+      if (!Array.isArray(json) || json.length !== commands.length) return { ok: false };
+      const items = json as Array<{ result?: unknown; error?: string }>;
+      if (items.some((item) => !item || typeof item !== 'object' || (typeof item.error === 'string' && item.error.length > 0))) {
+        return { ok: false };
+      }
+      return { ok: true, results: items };
+    } catch {
+      clearTimeout(timeout);
+      return { ok: false };
+    }
+  }
+
+  function parseRecord(raw: unknown): DurableApiKeyRecord | null {
+    if (typeof raw !== 'string' || !raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<DurableApiKeyRecord>;
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        !isValidSha256Hex(parsed.keyHash) ||
+        typeof parsed.ownerUid !== 'string' ||
+        !parsed.ownerUid ||
+        typeof parsed.keyId !== 'string' ||
+        !parsed.keyId ||
+        (parsed.status !== 'active' && parsed.status !== 'revoked')
+      ) {
+        return null;
+      }
+      return {
+        keyHash: parsed.keyHash,
+        keyId: parsed.keyId,
+        keyPrefix: typeof parsed.keyPrefix === 'string' ? parsed.keyPrefix : 'ls_live_',
+        label: typeof parsed.label === 'string' ? parsed.label : 'CA Saarthi AI API Key',
+        ownerUid: parsed.ownerUid,
+        status: parsed.status,
+        createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : '',
+        ...(typeof parsed.revokedAt === 'string' ? { revokedAt: parsed.revokedAt } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    isConfigured: true,
+    backendName: 'upstash_redis_rest',
+    validateActiveKey: async (keyHash) => {
+      if (!isValidSha256Hex(keyHash)) {
+        return { outcome: 'invalid_or_revoked' };
+      }
+      const res = await runCommand(['GET', `${API_KEY_HASH_PREFIX}${keyHash}`]);
+      if (!res.ok) {
+        return { outcome: 'store_unavailable', reason: unavailableReason };
+      }
+      if (res.result === null || res.result === undefined) {
+        return { outcome: 'invalid_or_revoked' };
+      }
+      const record = parseRecord(res.result);
+      if (!record || record.keyHash !== keyHash || record.status !== 'active') {
+        return { outcome: 'invalid_or_revoked' };
+      }
+      return { outcome: 'active', record };
+    },
+    registerKey: async ({ ownerUid, keyId, keyHash, keyPrefix, label }) => {
+      if (!isValidSha256Hex(keyHash) || !VALID_ID_REGEX.test(ownerUid) || !VALID_ID_REGEX.test(keyId)) {
+        return { outcome: 'forbidden', reason: 'Invalid key identifier or owner identifier.' };
+      }
+      const record: DurableApiKeyRecord = {
+        keyHash,
+        keyId,
+        keyPrefix: String(keyPrefix || 'ls_live_').slice(0, 24),
+        label: String(label || 'CA Saarthi AI API Key').slice(0, 120),
+        ownerUid,
+        status: 'active',
+        createdAt: new Date().toISOString(),
+      };
+      const res = await runCommand([
+        'EVAL',
+        LUA_REGISTER_API_KEY,
+        3,
+        `${API_KEY_HASH_PREFIX}${keyHash}`,
+        `${API_KEY_OWNER_SET_PREFIX}${ownerUid}`,
+        `${API_KEY_ID_INDEX_PREFIX}${ownerUid}:${keyId}`,
+        ownerUid,
+        JSON.stringify(record),
+        keyHash,
+      ]);
+      if (!res.ok) {
+        return { outcome: 'store_unavailable', reason: unavailableReason };
+      }
+      if (res.result === 'FORBIDDEN') {
+        return { outcome: 'forbidden', reason: 'Key hash belongs to another account.' };
+      }
+      if (res.result !== 'OK') {
+        return { outcome: 'store_unavailable', reason: unavailableReason };
+      }
+      return { outcome: 'ok' };
+    },
+    revokeKey: async ({ ownerUid, keyHash, keyId }) => {
+      if (!VALID_ID_REGEX.test(ownerUid)) {
+        return { outcome: 'forbidden', reason: 'Invalid owner identifier.' };
+      }
+      let targetHash = keyHash && isValidSha256Hex(keyHash) ? keyHash : '';
+      if (!targetHash && keyId && VALID_ID_REGEX.test(keyId)) {
+        const lookup = await runCommand(['GET', `${API_KEY_ID_INDEX_PREFIX}${ownerUid}:${keyId}`]);
+        if (!lookup.ok) {
+          return { outcome: 'store_unavailable', reason: unavailableReason };
+        }
+        if (typeof lookup.result === 'string' && isValidSha256Hex(lookup.result)) {
+          targetHash = lookup.result;
+        }
+      }
+      if (!targetHash) {
+        return { outcome: 'not_found' };
+      }
+      const res = await runCommand([
+        'EVAL',
+        LUA_REVOKE_API_KEY,
+        1,
+        `${API_KEY_HASH_PREFIX}${targetHash}`,
+        ownerUid,
+        new Date().toISOString(),
+      ]);
+      if (!res.ok) {
+        return { outcome: 'store_unavailable', reason: unavailableReason };
+      }
+      if (res.result === 'NOT_FOUND') return { outcome: 'not_found' };
+      if (res.result === 'FORBIDDEN') {
+        return { outcome: 'forbidden', reason: 'Cross-user key revocation is forbidden.' };
+      }
+      if (res.result === 'ALREADY_REVOKED') return { outcome: 'ok', revokedCount: 0 };
+      if (res.result === 'REVOKED') return { outcome: 'ok', revokedCount: 1 };
+      return { outcome: 'store_unavailable', reason: unavailableReason };
+    },
+    revokeAllKeysForOwner: async (ownerUid) => {
+      if (!VALID_ID_REGEX.test(ownerUid)) {
+        return { outcome: 'forbidden', reason: 'Invalid owner identifier.' };
+      }
+      const membersRes = await runCommand(['SMEMBERS', `${API_KEY_OWNER_SET_PREFIX}${ownerUid}`]);
+      if (!membersRes.ok) {
+        return { outcome: 'store_unavailable', reason: unavailableReason };
+      }
+      const rawHashes = Array.isArray(membersRes.result) ? membersRes.result : [];
+      const validHashes = rawHashes.filter((h): h is string => isValidSha256Hex(h));
+      if (validHashes.length === 0) {
+        return { outcome: 'ok', revokedCount: 0 };
+      }
+      const nowIso = new Date().toISOString();
+      const commands = validHashes.map((hash) => [
+        'EVAL',
+        LUA_REVOKE_API_KEY,
+        1,
+        `${API_KEY_HASH_PREFIX}${hash}`,
+        ownerUid,
+        nowIso,
+      ]);
+      const pipeRes = await runPipeline(commands);
+      if (!pipeRes.ok) {
+        return { outcome: 'store_unavailable', reason: unavailableReason };
+      }
+      let revokedCount = 0;
+      for (const item of pipeRes.results) {
+        if (item.result === 'REVOKED') revokedCount += 1;
+      }
+      return { outcome: 'ok', revokedCount };
+    },
+  };
+}
+
+/**
+ * Dynamically resolves the durable API-key store from runtime environment variables
+ * (using the repository's existing Upstash Redis REST infrastructure).
+ * Fails closed (`store_unavailable`) whenever Upstash Redis is unconfigured.
+ */
+export function createDefaultDurableApiKeyStore(): DurableApiKeyStore {
+  const resolveStore = (): DurableApiKeyStore => {
+    const url = (process.env.UPSTASH_REDIS_REST_URL || '').trim();
+    const token = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+    if (url && token) {
+      return createUpstashRedisApiKeyStore(url, token);
+    }
+    return createUnavailableDurableApiKeyStore();
+  };
+
+  return {
+    get isConfigured() {
+      return resolveStore().isConfigured;
+    },
+    get backendName() {
+      return resolveStore().backendName;
+    },
+    validateActiveKey: (keyHash) => resolveStore().validateActiveKey(keyHash),
+    registerKey: (params) => resolveStore().registerKey(params),
+    revokeKey: (params) => resolveStore().revokeKey(params),
+    revokeAllKeysForOwner: (ownerUid) => resolveStore().revokeAllKeysForOwner(ownerUid),
+  };
+}
+
+/**
+ * Checks Public REST API rate limit using durable Upstash Redis when configured,
+ * falling back to the provided instance-local limiter only when no durable store
+ * is configured (e.g., local test harnesses). Fails closed (`store_unavailable`) if
+ * a configured durable store is unreachable.
+ */
+export async function checkPublicApiRateLimit(params: {
+  keyHash: string;
+  maxPerMinute: number;
+  quotaStore?: OcrQuotaStore;
+  fallbackLocalCheck: (keyHash: string) => { allowed: boolean; remaining: number; resetInSec: number };
+}): Promise<
+  | { allowed: true; remaining: number; resetInSec: number; durable: boolean }
+  | { allowed: false; status: 429; remaining: 0; resetInSec: number; durable: boolean }
+  | { allowed: false; status: 503; reason: string }
+> {
+  const store = params.quotaStore ?? createDefaultOcrQuotaStore();
+  if (!store.isConfigured) {
+    const local = params.fallbackLocalCheck(params.keyHash);
+    if (!local.allowed) {
+      return { allowed: false, status: 429, remaining: 0, resetInSec: local.resetInSec, durable: false };
+    }
+    return { allowed: true, remaining: local.remaining, resetInSec: local.resetInSec, durable: false };
+  }
+
+  try {
+    const bucketId = `pubapi_${sha256Hex(`pubapi:${params.keyHash}`).slice(0, 24)}`;
+    const res = await store.consumeUserRateLimit({
+      uidHash: bucketId,
+      maxPerMinute: params.maxPerMinute,
+    });
+    if (res.outcome === 'store_unavailable') {
+      return { allowed: false, status: 503, reason: res.reason };
+    }
+    if (res.outcome === 'rate_limited') {
+      return { allowed: false, status: 429, remaining: 0, resetInSec: res.resetInSec, durable: true };
+    }
+    if (res.outcome === 'allowed') {
+      return { allowed: true, remaining: res.remainingMinute, resetInSec: res.resetInSec, durable: true };
+    }
+    return { allowed: false, status: 503, reason: 'Durable rate-limit store returned an unexpected outcome.' };
+  } catch {
+    return { allowed: false, status: 503, reason: 'Durable rate-limit store encountered an error.' };
+  }
 }
 
 /**
@@ -776,6 +1152,6 @@ export async function handleApiKeyManagementRequest(
 }
 
 export const defaultApiSecurityConfig: ApiSecurityRuntimeConfig = {
-  durableKeyStore: createUnavailableDurableApiKeyStore(),
+  durableKeyStore: createDefaultDurableApiKeyStore(),
   verifyIdToken: verifyFirebaseIdTokenDefault,
 };

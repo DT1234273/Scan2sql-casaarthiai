@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import {
   authenticatePublicExtractRequest,
   authorizeBrowserExtractRequest,
+  checkPublicApiRateLimit,
   defaultApiSecurityConfig,
   emitOcrSecurityTelemetry,
   handleApiKeyManagementRequest,
@@ -758,7 +759,24 @@ export function createVercelApiHandler(
         return sendSecurityResponse(res, authResult.response);
       }
 
-      const rateStatus = checkRateLimit(authResult.keyHash);
+      const rateStatus = await checkPublicApiRateLimit({
+        keyHash: authResult.keyHash,
+        maxPerMinute: API_RATE_LIMIT_MAX_PER_MIN,
+        quotaStore: securityConfig.ocr?.durableQuotaStore,
+        fallbackLocalCheck: checkRateLimit,
+      });
+      if (!rateStatus.allowed && rateStatus.status === 503) {
+        if (typeof res.setHeader === 'function') {
+          res.setHeader('Cache-Control', 'no-store');
+        }
+        return res.status(503).json({
+          success: false,
+          error: {
+            code: 'PUBLIC_API_RATE_LIMIT_UNAVAILABLE',
+            message: 'Public REST API rate-limit store is temporarily unavailable. Please retry shortly.',
+          },
+        });
+      }
       if (typeof res.setHeader === 'function') {
         res.setHeader('X-RateLimit-Limit', String(API_RATE_LIMIT_MAX_PER_MIN));
         res.setHeader('X-RateLimit-Remaining', String(rateStatus.remaining));

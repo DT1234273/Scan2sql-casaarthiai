@@ -477,7 +477,9 @@ export function createUpstashRedisQuotaStore(
 ): OcrQuotaStore {
   const cleanUrl = restUrl.replace(/\/$/, '');
 
-  async function runPipeline(commands: Array<Array<string | number>>): Promise<Array<{ result: unknown }> | null> {
+  async function runPipeline(
+    commands: Array<Array<string | number>>
+  ): Promise<Array<{ result?: unknown; error?: string }> | null> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2500);
     try {
@@ -493,7 +495,12 @@ export function createUpstashRedisQuotaStore(
       clearTimeout(timeout);
       if (!res.ok) return null;
       const json = await res.json();
-      return Array.isArray(json) ? (json as Array<{ result: unknown }>) : null;
+      if (!Array.isArray(json)) return null;
+      const items = json as Array<{ result?: unknown; error?: string }>;
+      if (items.some((item) => !item || typeof item !== 'object' || (typeof item.error === 'string' && item.error.length > 0))) {
+        return null;
+      }
+      return items;
     } catch {
       clearTimeout(timeout);
       return null;
@@ -523,8 +530,14 @@ export function createUpstashRedisQuotaStore(
         };
       }
 
-      const minCount = Number(results[0]?.result || 0);
-      const dayCount = Number(results[2]?.result || 0);
+      const minCount = Number(results[0]?.result);
+      const dayCount = Number(results[2]?.result);
+      if (!Number.isFinite(minCount) || !Number.isFinite(dayCount)) {
+        return {
+          outcome: 'store_unavailable',
+          reason: 'Durable Redis quota store returned an invalid counter response.',
+        };
+      }
       const secondsIntoMinute = Math.floor((nowMs % 60_000) / 1000);
       const minResetSec = Math.max(1, 60 - secondsIntoMinute);
 
@@ -555,7 +568,13 @@ export function createUpstashRedisQuotaStore(
           reason: 'Durable Redis rate-limit store unreachable.',
         };
       }
-      const minCount = Number(results[0]?.result || 0);
+      const minCount = Number(results[0]?.result);
+      if (!Number.isFinite(minCount)) {
+        return {
+          outcome: 'store_unavailable',
+          reason: 'Durable Redis rate-limit store returned an invalid counter response.',
+        };
+      }
       const secondsIntoMinute = Math.floor((nowMs % 60_000) / 1000);
       const resetInSec = Math.max(1, 60 - secondsIntoMinute);
       if (minCount > maxPerMinute) {

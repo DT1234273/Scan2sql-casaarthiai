@@ -132,9 +132,10 @@ export function validateBillsForTallyExport(
       );
     }
 
-    const approvalStatus = (bill as any).approvalStatus || 'approved';
+    const rawApprovalStatus = String((bill as any).approvalStatus || 'approved').trim();
+    const approvalStatus = rawApprovalStatus.toLowerCase();
     if (settings.onlyExportApprovedBills && approvalStatus !== 'approved') {
-      reasons.push(`Bill status is "${approvalStatus}" (Only Approved bills enabled)`);
+      reasons.push(`Bill status is "${rawApprovalStatus}" (Only Approved bills enabled)`);
     }
 
     if (reasons.length > 0) {

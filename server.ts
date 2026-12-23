@@ -10,6 +10,7 @@ import { normalizeGeminiExtractionConfidence } from './src/fieldEvidence';
 import {
   authenticatePublicExtractRequest,
   authorizeBrowserExtractRequest,
+  checkPublicApiRateLimit,
   defaultApiSecurityConfig,
   emitOcrSecurityTelemetry,
   handleApiKeyManagementRequest,
@@ -719,8 +720,24 @@ export function mountApiRoutes(
         keyId: string;
       };
 
-    // 2. Enforce rate limiting
-    const rateStatus = checkRateLimit(authOutcome.keyHash);
+    // 2. Enforce rate limiting (durable Upstash Redis when configured)
+    const rateStatus = await checkPublicApiRateLimit({
+      keyHash: authOutcome.keyHash,
+      maxPerMinute: API_RATE_LIMIT_MAX_PER_MIN,
+      quotaStore: securityConfig.ocr?.durableQuotaStore,
+      fallbackLocalCheck: checkRateLimit,
+    });
+    if (!rateStatus.allowed && rateStatus.status === 503) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(503).json({
+        success: false,
+        error: {
+          code: 'PUBLIC_API_RATE_LIMIT_UNAVAILABLE',
+          message: 'Public REST API rate-limit store is temporarily unavailable. Please retry shortly.',
+        },
+      });
+      return;
+    }
     res.setHeader('X-RateLimit-Limit', String(API_RATE_LIMIT_MAX_PER_MIN));
     res.setHeader('X-RateLimit-Remaining', String(rateStatus.remaining));
     res.setHeader('X-RateLimit-Reset', String(rateStatus.resetInSec));
