@@ -179,6 +179,10 @@
       "destination": "/api/index?__gonePath=/disclaimer"
     },
     {
+      "source": "/disclaimer/",
+      "destination": "/api/index?__gonePath=/disclaimer"
+    },
+    {
       "source": "/disclaimer/:rest*",
       "destination": "/api/index?__gonePath=/disclaimer/:rest*"
     },

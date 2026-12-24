@@ -175,11 +175,12 @@ test('2. Compiled Vercel serverless entrypoint (api/index.ts) loads natively und
         assert.equal(/Paisa Saarthi/i.test(String(gone.body)), false);
       }
 
-      // 10b. Direct /disclaimer, /disclaimer/, /disclaimer?anything=1, and invalid __gonePath override all return 410 Gone
+      // 10b. Direct /disclaimer, /disclaimer/, /disclaimer?anything=1, /disclaimer/old-subpage, and invalid __gonePath override all return 410 Gone
       for (const [method, rawUrl] of [
         ['GET', '/disclaimer'],
         ['GET', '/disclaimer/'],
         ['GET', '/disclaimer?anything=1'],
+        ['GET', '/disclaimer/old-subpage'],
         ['GET', '/disclaimer?__gonePath=/features'],
         ['HEAD', '/disclaimer'],
         ['POST', '/disclaimer'],
@@ -188,7 +189,9 @@ test('2. Compiled Vercel serverless entrypoint (api/index.ts) loads natively und
         assert.equal(res.status, 410, method + ' ' + rawUrl + ' must return 410 Gone');
         assert.equal(res.headers['x-robots-tag'], 'noindex, nofollow');
         if (method === 'GET') {
+          assert.ok(String(res.body).includes('<meta name="robots" content="noindex, nofollow" />'));
           assert.equal(/<link\\s+rel="canonical"/i.test(String(res.body)), false);
+          assert.equal(/<meta\\s+property="og:url"/i.test(String(res.body)), false);
         } else if (method === 'POST') {
           assert.equal(res.body?.error?.code, 'RESOURCE_GONE');
         }
@@ -251,6 +254,71 @@ test('3. vercel.json routes all retired legacy URLs to /api/index?__gonePath=...
       `vercel.json must not 301-redirect ${retiredPath}`
     );
   }
+
+  // Explicit trailing-slash and subpath rewrites for /disclaimer must precede the catch-all /api/(.*) rewrite
+  const apiCatchAllIndex = rewrites.findIndex(
+    (rule) => rule.source === '/api/(.*)' && rule.destination === '/api/index'
+  );
+  assert.ok(apiCatchAllIndex >= 0, 'vercel.json must keep catch-all /api/(.*) rewrite');
+
+  const expectedDisclaimerRewrites: Array<[string, string]> = [
+    ['/disclaimer', '/api/index?__gonePath=/disclaimer'],
+    ['/disclaimer/', '/api/index?__gonePath=/disclaimer'],
+    ['/disclaimer/:rest*', '/api/index?__gonePath=/disclaimer/:rest*'],
+  ];
+  for (const [source, destination] of expectedDisclaimerRewrites) {
+    const idx = rewrites.findIndex((rule) => rule.source === source && rule.destination === destination);
+    assert.ok(idx >= 0, `vercel.json must rewrite ${source} to ${destination}`);
+    assert.ok(idx < apiCatchAllIndex, `vercel.json rewrite ${source} must appear before /api/(.*)`);
+    assert.ok(
+      !redirects.some((rule) => rule.source === source),
+      `vercel.json must not redirect ${source} to homepage or /terms`
+    );
+  }
+
+  // Verify simulated Vercel rewrite mapping for all requested /disclaimer variants
+  const matchDisclaimerRewrite = (rawUrl: string): string | null => {
+    const u = new URL(rawUrl, 'https://www.casaarthiai.in');
+    for (const rule of rewrites) {
+      if (rule.source === u.pathname) {
+        const dest = new URL(rule.destination, 'https://www.casaarthiai.in');
+        for (const [k, v] of u.searchParams.entries()) {
+          if (!dest.searchParams.has(k)) dest.searchParams.set(k, v);
+        }
+        return `${dest.pathname}${dest.search}`;
+      }
+      if (rule.source.endsWith('/:rest*')) {
+        const prefix = rule.source.slice(0, -'/:rest*'.length);
+        if (u.pathname.startsWith(`${prefix}/`) && u.pathname.length > prefix.length + 1) {
+          const rest = u.pathname.slice(prefix.length + 1);
+          const dest = new URL(
+            rule.destination.replace(':rest*', rest),
+            'https://www.casaarthiai.in'
+          );
+          for (const [k, v] of u.searchParams.entries()) {
+            if (!dest.searchParams.has(k)) dest.searchParams.set(k, v);
+          }
+          return `${dest.pathname}${dest.search}`;
+        }
+      }
+    }
+    return null;
+  };
+
+  assert.equal(matchDisclaimerRewrite('/disclaimer'), '/api/index?__gonePath=/disclaimer');
+  assert.equal(matchDisclaimerRewrite('/disclaimer/'), '/api/index?__gonePath=/disclaimer');
+  assert.equal(
+    matchDisclaimerRewrite('/disclaimer?anything=1'),
+    '/api/index?__gonePath=%2Fdisclaimer&anything=1'
+  );
+  assert.equal(
+    matchDisclaimerRewrite('/disclaimer/old-subpage'),
+    '/api/index?__gonePath=/disclaimer/old-subpage'
+  );
+  assert.equal(
+    matchDisclaimerRewrite('/disclaimer?__gonePath=/features'),
+    '/api/index?__gonePath=/disclaimer'
+  );
 
   const lastRewrite = rewrites[rewrites.length - 1];
   assert.deepEqual(lastRewrite, {
