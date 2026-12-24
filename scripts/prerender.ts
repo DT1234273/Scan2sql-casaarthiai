@@ -3,6 +3,7 @@ import path from 'path';
 import {
   getPrerenderedSeoHtml,
   getCanonicalSitemapEntries,
+  renderSitemapXml,
 } from '../src/seoContent';
 
 // ---------------------------------------------------------------------------
@@ -149,7 +150,10 @@ function runPrerender() {
   const notFoundHtml = injectRouteSeoIntoTemplate(baseTemplate, '/404');
   fs.writeFileSync(path.join(distDir, '404.html'), notFoundHtml, 'utf-8');
 
-  console.log(`[prerender] Successfully prerendered ${count} routes + 404.html (preserving real brand icons) into dist/.`);
+  // Emit authoritative sitemap.xml into dist/ matching dynamic Express /sitemap.xml byte-for-byte
+  fs.writeFileSync(path.join(distDir, 'sitemap.xml'), renderSitemapXml(entries), 'utf-8');
+
+  console.log(`[prerender] Successfully prerendered ${count} routes + 404.html + sitemap.xml (preserving real brand icons) into dist/.`);
 }
 
 runPrerender();

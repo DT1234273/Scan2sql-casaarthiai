@@ -1269,6 +1269,7 @@ export const OBSOLETE_PERSONAL_FINANCE_PREFIXES: string[] = [
   '/tax-calculator',
   '/govt-schemes',
   '/insurance',
+  '/disclaimer',
 ];
 
 export function normalizePathname(rawPath: string): string {
@@ -1379,48 +1380,71 @@ export function resolveRouteAudit(rawUrlOrPath: string): RouteAuditResolution {
   };
 }
 
-export function getCanonicalSitemapEntries(): Array<{
+export interface SitemapEntry {
   loc: string;
   lastmod: string;
   changefreq: 'weekly' | 'monthly';
   priority: string;
-}> {
+}
+
+/**
+ * Authoritative per-route sitemap metadata preserved verbatim from public/sitemap.xml.
+ * Blog articles derive lastmod dynamically from RESOURCE_ARTICLES (modifiedDate || publishedDate).
+ */
+const SITEMAP_PAGE_METADATA: Record<string, { lastmod?: string; priority?: string }> = {
+  '/pricing': { lastmod: '2026-11-27', priority: '0.9' },
+  '/api-docs': { lastmod: '2026-11-27', priority: '0.8' },
+  '/about': { lastmod: '2026-11-27', priority: '0.7' },
+  '/contact': { lastmod: '2026-11-27', priority: '0.8' },
+  '/invoice-ocr-for-ca': { lastmod: '2026-11-27', priority: '0.9' },
+  '/bulk-invoice-processing': { lastmod: '2026-11-27', priority: '0.8' },
+  '/invoice-automation-for-accountants': { priority: '0.8' },
+  '/document-scanning-software': { priority: '0.8' },
+  '/gstr-2b-reconciliation-excel': { lastmod: '2026-11-27', priority: '0.9' },
+  '/bulk-invoice-processing-for-ca': { lastmod: '2026-11-27', priority: '0.9' },
+  '/blog': { lastmod: '2026-11-27', priority: '0.8' },
+  '/hi/pricing': { lastmod: '2026-11-27', priority: '0.8' },
+  '/hi/gst-invoice-to-tally': { priority: '0.9' },
+  '/hi/gstr-2b-reconciliation-excel': { lastmod: '2026-11-27', priority: '0.9' },
+  '/hi/pdf-invoice-to-excel': { priority: '0.9' },
+};
+
+export function getCanonicalSitemapEntries(): SitemapEntry[] {
   const defaultDate = '2026-11-14';
-  const entries: Array<{
-    loc: string;
-    lastmod: string;
-    changefreq: 'weekly' | 'monthly';
-    priority: string;
-  }> = [
-    { loc: `${SITE_DOMAIN}/`, lastmod: defaultDate, changefreq: 'weekly', priority: '1.0' },
-    { loc: `${SITE_DOMAIN}/features`, lastmod: defaultDate, changefreq: 'weekly', priority: '0.9' },
-    { loc: `${SITE_DOMAIN}/how-it-works`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.8' },
-    { loc: `${SITE_DOMAIN}/pricing`, lastmod: defaultDate, changefreq: 'weekly', priority: '0.9' },
-    { loc: `${SITE_DOMAIN}/faq`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.8' },
-    { loc: `${SITE_DOMAIN}/security`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.8' },
-    { loc: `${SITE_DOMAIN}/api-docs`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.8' },
-    { loc: `${SITE_DOMAIN}/about`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.7' },
-    { loc: `${SITE_DOMAIN}/contact`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.8' },
-    { loc: `${SITE_DOMAIN}/privacy`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.5' },
-    { loc: `${SITE_DOMAIN}/terms`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.5' },
-    { loc: `${SITE_DOMAIN}/data-deletion`, lastmod: defaultDate, changefreq: 'monthly', priority: '0.5' },
+  const entry = (
+    routePath: string,
+    changefreq: 'weekly' | 'monthly',
+    defaultPriority: string
+  ): SitemapEntry => {
+    const override = SITEMAP_PAGE_METADATA[routePath];
+    return {
+      loc: `${SITE_DOMAIN}${routePath}`,
+      lastmod: override?.lastmod ?? defaultDate,
+      changefreq,
+      priority: override?.priority ?? defaultPriority,
+    };
+  };
+
+  const entries: SitemapEntry[] = [
+    entry('/', 'weekly', '1.0'),
+    entry('/features', 'weekly', '0.9'),
+    entry('/how-it-works', 'monthly', '0.8'),
+    entry('/pricing', 'weekly', '0.9'),
+    entry('/faq', 'monthly', '0.8'),
+    entry('/security', 'monthly', '0.8'),
+    entry('/api-docs', 'monthly', '0.8'),
+    entry('/about', 'monthly', '0.7'),
+    entry('/contact', 'monthly', '0.8'),
+    entry('/privacy', 'monthly', '0.5'),
+    entry('/terms', 'monthly', '0.5'),
+    entry('/data-deletion', 'monthly', '0.5'),
   ];
 
   Object.keys(DEDICATED_SEO_PAGES).forEach((seoPath) => {
-    entries.push({
-      loc: `${SITE_DOMAIN}${seoPath}`,
-      lastmod: defaultDate,
-      changefreq: 'weekly',
-      priority: '0.9',
-    });
+    entries.push(entry(seoPath, 'weekly', '0.9'));
   });
 
-  entries.push({
-    loc: `${SITE_DOMAIN}/blog`,
-    lastmod: defaultDate,
-    changefreq: 'weekly',
-    priority: '0.8',
-  });
+  entries.push(entry('/blog', 'weekly', '0.8'));
 
   RESOURCE_ARTICLES.forEach((article) => {
     entries.push({
@@ -1433,15 +1457,23 @@ export function getCanonicalSitemapEntries(): Array<{
 
   // Add Hindi (/hi) localized routes to sitemap.xml per Task 12
   Object.keys(HINDI_LOCALIZED_ROUTES).forEach((hiPath) => {
-    entries.push({
-      loc: `${SITE_DOMAIN}${hiPath}`,
-      lastmod: defaultDate,
-      changefreq: 'weekly',
-      priority: hiPath === '/hi' ? '0.9' : '0.8',
-    });
+    entries.push(entry(hiPath, 'weekly', hiPath === '/hi' ? '0.9' : '0.8'));
   });
 
   return entries;
+}
+
+export function renderSitemapXml(entries: SitemapEntry[] = getCanonicalSitemapEntries()): string {
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...entries.map(
+      (e) =>
+        `  <url>\n    <loc>${e.loc}</loc>\n    <lastmod>${e.lastmod}</lastmod>\n    <changefreq>${e.changefreq}</changefreq>\n    <priority>${e.priority}</priority>\n  </url>`
+    ),
+    '</urlset>',
+    '',
+  ].join('\n');
 }
 
 export function resolvePageSeoMetadata(rawUrlOrPath: string): {

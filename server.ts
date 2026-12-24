@@ -5,7 +5,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
-import { getPrerenderedSeoHtml, getCanonicalSitemapEntries, SITE_DOMAIN } from './src/seoContent';
+import { getPrerenderedSeoHtml, renderSitemapXml, SITE_DOMAIN } from './src/seoContent';
 import { normalizeGeminiExtractionConfidence } from './src/fieldEvidence';
 import {
   authenticatePublicExtractRequest,
@@ -1089,17 +1089,7 @@ async function startServer() {
   });
 
   app.get('/sitemap.xml', (_req, res) => {
-    const entries = getCanonicalSitemapEntries();
-    const xml = [
-      '<?xml version="1.0" encoding="UTF-8"?>',
-      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-      ...entries.map(
-        (e) =>
-          `  <url>\n    <loc>${e.loc}</loc>\n    <lastmod>${e.lastmod}</lastmod>\n    <changefreq>${e.changefreq}</changefreq>\n    <priority>${e.priority}</priority>\n  </url>`
-      ),
-      '</urlset>',
-    ].join('\n');
-    res.type('application/xml').send(xml);
+    res.type('application/xml').send(renderSitemapXml());
   });
 
   // ---------------------------------------------------------------------------

@@ -164,6 +164,7 @@ test('2. Compiled Vercel serverless entrypoint (api/index.ts) loads natively und
         '/blog/pm-suraksha-bima-yojana',
         '/blog/kisan-credit-card-kcc',
         '/calculators/budget-planner',
+        '/disclaimer',
       ]) {
         const gone = await invoke('GET', '/api/index?__gonePath=' + encodeURIComponent(retiredPath));
         assert.equal(gone.status, 410, retiredPath + ' must return 410 Gone');
@@ -172,6 +173,25 @@ test('2. Compiled Vercel serverless entrypoint (api/index.ts) loads natively und
         assert.equal(/<link\\s+rel="canonical"/i.test(String(gone.body)), false);
         assert.equal(/<meta\\s+property="og:url"/i.test(String(gone.body)), false);
         assert.equal(/Paisa Saarthi/i.test(String(gone.body)), false);
+      }
+
+      // 10b. Direct /disclaimer, /disclaimer/, /disclaimer?anything=1, and invalid __gonePath override all return 410 Gone
+      for (const [method, rawUrl] of [
+        ['GET', '/disclaimer'],
+        ['GET', '/disclaimer/'],
+        ['GET', '/disclaimer?anything=1'],
+        ['GET', '/disclaimer?__gonePath=/features'],
+        ['HEAD', '/disclaimer'],
+        ['POST', '/disclaimer'],
+      ]) {
+        const res = await invoke(method, rawUrl);
+        assert.equal(res.status, 410, method + ' ' + rawUrl + ' must return 410 Gone');
+        assert.equal(res.headers['x-robots-tag'], 'noindex, nofollow');
+        if (method === 'GET') {
+          assert.equal(/<link\\s+rel="canonical"/i.test(String(res.body)), false);
+        } else if (method === 'POST') {
+          assert.equal(res.body?.error?.code, 'RESOURCE_GONE');
+        }
       }
 
       // 11. Unallowlisted __gonePath cannot spoof 410 Gone
@@ -216,6 +236,7 @@ test('3. vercel.json routes all retired legacy URLs to /api/index?__gonePath=...
     '/blog/pm-suraksha-bima-yojana',
     '/blog/kisan-credit-card-kcc',
     '/calculators/budget-planner',
+    '/disclaimer',
   ]) {
     assert.ok(
       rewrites.some(

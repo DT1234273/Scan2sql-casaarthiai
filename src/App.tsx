@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import Tesseract from 'tesseract.js';
 import { CaSaarthiScanOverlay, useIdleScanOverlay } from './components/CaSaarthiScanOverlay';
 import { GuidedUploadToReviewRail } from './components/CaSaarthiGuidedStates';
+import { BillImageViewer } from './components/BillImageViewer';
+import { downloadTallyPrimeXml, validateBillsForTallyExport } from './tallyAndExports';
 import {
   acquireGuestDemoToken,
   GUEST_DEMO_MAX_PAYLOAD_BYTES,
@@ -4352,6 +4354,127 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     showToast(`Deleted ${deleteCount} bill(s) / ${deleteCount} बिल हटाए गए।`);
   };
 
+  const getSelectedMasterExportPayload = () => {
+    const selectedRows = masterSheetRows.filter((row) => selectedMasterBillIdSet.has(row.billId));
+    const selectedBills = filteredBills.filter((bill) => selectedMasterBillIdSet.has(bill.id));
+    const selectedTotals: Record<string, number> = {};
+    activeSelectedColumnDefs.forEach((col) => {
+      if (col.isNumeric) {
+        selectedTotals[col.key] = Number(
+          selectedRows
+            .reduce((sum, r) => sum + (parseFloat(String(r.cells[col.key] || 0)) || 0), 0)
+            .toFixed(2)
+        );
+      }
+    });
+    return { selectedRows, selectedBills, selectedTotals };
+  };
+
+  const handleExportSelectedBillsXlsx = () => {
+    const { selectedRows, selectedBills, selectedTotals } = getSelectedMasterExportPayload();
+    if (selectedRows.length === 0 || selectedBills.length === 0) {
+      showToast('Select at least 1 bill to export / निर्यात के लिए कम से कम 1 बिल चुनें।');
+      return;
+    }
+
+    const exportData: Record<string, string | number>[] = selectedRows.map((row, idx) => {
+      const obj: Record<string, string | number> = { 'Sr. No': idx + 1 };
+      activeSelectedColumnDefs.forEach((col) => {
+        const cleanHeader = col.label.replace(' (Extra)', '');
+        obj[cleanHeader] = row.cells[col.key] ?? '';
+      });
+      return obj;
+    });
+
+    const totalsRow: Record<string, string | number> = { 'Sr. No': 'TOTAL' };
+    activeSelectedColumnDefs.forEach((col, i) => {
+      const cleanHeader = col.label.replace(' (Extra)', '');
+      if (col.isNumeric) {
+        totalsRow[cleanHeader] = selectedTotals[col.key] ?? 0;
+      } else if (i === 0) {
+        totalsRow[cleanHeader] = `SELECTED TOTAL (${selectedBills.length} Bills / ${selectedRows.length} Rows)`;
+      } else {
+        totalsRow[cleanHeader] = '';
+      }
+    });
+    exportData.push(totalsRow);
+
+    const wb = XLSX.utils.book_new();
+    const wsMaster = XLSX.utils.json_to_sheet(exportData);
+    wsMaster['!cols'] = Object.keys(exportData[0] || {}).map((key) => ({
+      wch: Math.max(key.length + 5, 18),
+    }));
+    XLSX.utils.book_append_sheet(wb, wsMaster, 'CASaarthiAI_Bills_Sheet');
+
+    const textSheetData = selectedBills.map((b, i) => ({
+      'Sr. No': i + 1,
+      'Bill / File Name': b.fileName,
+      'Bill Date': b.billDate,
+      'Bill / Invoice No': b.invoiceNumber,
+      'Shop / Party Name': b.shopName,
+      'Seller GSTIN': b.sellerGstin,
+      'Total Cost (₹)': b.grandTotal,
+      'Exact Extracted Text': b.rawText,
+    }));
+    const wsText = XLSX.utils.json_to_sheet(textSheetData);
+    XLSX.utils.book_append_sheet(wb, wsText, 'Exact_Extracted_Text');
+
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const filename = `CA_Saarthi_AI_Selected_${selectedBills.length}_Bills_${dateStr}.xlsx`;
+    XLSX.writeFile(wb, filename);
+    showToast(
+      `Exported ${selectedBills.length} selected bill(s) (${selectedRows.length} rows) to Excel (.xlsx) / ${selectedBills.length} चुने गए बिल एक्सेल में निर्यात किए गए।`
+    );
+  };
+
+  const handleExportSelectedBillsCsv = () => {
+    const { selectedRows, selectedBills, selectedTotals } = getSelectedMasterExportPayload();
+    if (selectedRows.length === 0 || selectedBills.length === 0) {
+      showToast('Select at least 1 bill to export / निर्यात के लिए कम से कम 1 बिल चुनें।');
+      return;
+    }
+
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const filename = `CA_Saarthi_AI_Selected_${selectedBills.length}_Bills_${dateStr}.csv`;
+    exportMasterRowsToCsv(selectedRows, activeSelectedColumnDefs, selectedTotals, filename);
+    showToast(
+      `Exported ${selectedBills.length} selected bill(s) (${selectedRows.length} rows) to CSV / ${selectedBills.length} चुने गए बिल CSV में निर्यात किए गए।`
+    );
+  };
+
+  const handleExportSelectedBillsTallyXml = () => {
+    const { selectedBills } = getSelectedMasterExportPayload();
+    if (selectedBills.length === 0) {
+      showToast('Select at least 1 bill to export / निर्यात के लिए कम से कम 1 बिल चुनें।');
+      return;
+    }
+
+    const validation = validateBillsForTallyExport(selectedBills, tallySettings);
+    const blockedCount = validation.blockedIssues.length;
+
+    if (validation.validBills.length === 0) {
+      showToast(
+        `0 of ${selectedBills.length} selected bill(s) ready for TallyPrime XML (${blockedCount} need review) / चुने गए ${selectedBills.length} बिल Tally XML के लिए तैयार नहीं हैं (${blockedCount} समीक्षा आवश्यक)।`
+      );
+      return;
+    }
+
+    const safeClientSlug =
+      (activeClientObj?.name || 'Client').replace(/[^a-zA-Z0-9_-]/g, '_') || 'Client';
+    const filename = `CASaarthiAI_TallyPrime_Selected_${safeClientSlug}.xml`;
+    downloadTallyPrimeXml(validation.validBills, tallySettings, filename);
+
+    if (blockedCount > 0) {
+      showToast(
+        `Exported ${validation.validBills.length} bill(s) to TallyPrime XML (${blockedCount} skipped — review errors) / ${validation.validBills.length} बिल Tally XML में निर्यात (${blockedCount} त्रुटि के कारण छोड़े गए)।`
+      );
+    } else {
+      showToast(
+        `Exported ${validation.validBills.length} selected bill(s) to TallyPrime XML / ${validation.validBills.length} चुने गए बिल Tally XML में निर्यात किए गए।`
+      );
+    }
+  };
+
   const handleJumpToFixBill = (billId: string) => {
     const target = savedBills.find((b) => b.id === billId);
     if (!target) return;
@@ -6524,19 +6647,17 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                         </p>
                       </div>
                     ) : (
-                      <div className="relative rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] overflow-hidden flex items-center justify-center min-h-[260px] max-h-[380px]">
-                        {isProcessing && (
-                          <>
-                            <div className="scan-line-glow-sweep" />
-                            <div className="laser-scan-line" />
-                          </>
-                        )}
-                        <img
-                          src={currentPreviewImg}
-                          alt="Document page preview"
-                          className="max-h-[360px] w-auto object-contain"
-                        />
-                      </div>
+                      <BillImageViewer
+                        src={currentPreviewImg}
+                        alt="Document page preview"
+                        isProcessing={isProcessing}
+                        pageIndex={activePageIndex}
+                        totalPages={previewImages.length}
+                        onPrevPage={() => setActivePageIndex((p) => Math.max(0, p - 1))}
+                        onNextPage={() =>
+                          setActivePageIndex((p) => Math.min(previewImages.length - 1, p + 1))
+                        }
+                      />
                     )}
                   </div>
                 </div>
@@ -8041,6 +8162,37 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {/* Direct Selected-Bills Exports */}
+                    <button
+                      type="button"
+                      onClick={handleExportSelectedBillsXlsx}
+                      title="Export only selected bills to Excel (.xlsx) / केवल चुने गए बिल एक्सेल में डाउनलोड करें"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600/12 hover:bg-emerald-600 hover:text-white text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>.XLSX / एक्सेल</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportSelectedBillsCsv}
+                      title="Export only selected bills to CSV / केवल चुने गए बिल CSV में डाउनलोड करें"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-subtle)] text-[var(--text-main)] border border-[var(--border-color)] text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>.CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportSelectedBillsTallyXml}
+                      title="Export valid selected bills to TallyPrime XML / केवल सही चुने गए बिल Tally XML में डाउनलोड करें"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/12 hover:bg-indigo-600 hover:text-white text-indigo-700 dark:text-indigo-300 border border-indigo-500/35 text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      <span>Tally XML / टैली</span>
+                    </button>
+
+                    <span className="hidden sm:inline-block h-4 w-px bg-indigo-500/25 mx-0.5" aria-hidden="true" />
+
                     {currentFirmRole !== 'Staff' && (
                       <>
                         <button

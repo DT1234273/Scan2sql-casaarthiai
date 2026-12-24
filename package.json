@@ -9,7 +9,8 @@
     "build": "vite build && tsx scripts/prerender.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist .ssr server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "indexnow:submit": "tsx scripts/indexnow-submit.ts"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",

@@ -175,6 +175,14 @@
       "destination": "/api/index?__gonePath=/insurance/:rest*"
     },
     {
+      "source": "/disclaimer",
+      "destination": "/api/index?__gonePath=/disclaimer"
+    },
+    {
+      "source": "/disclaimer/:rest*",
+      "destination": "/api/index?__gonePath=/disclaimer/:rest*"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index"
     }

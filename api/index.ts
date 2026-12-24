@@ -39,6 +39,7 @@ const RETIRED_GONE_PREFIXES: readonly string[] = [
   '/tax-calculator',
   '/govt-schemes',
   '/insurance',
+  '/disclaimer',
 ];
 
 function normalizeGonePathname(rawPath: string): string {
@@ -374,11 +375,13 @@ export function createVercelApiHandler(
     const method = String(req.method || 'GET').toUpperCase();
 
     // 0. Permanently retired legacy routes rewritten here via vercel.json (HTTP 410 Gone)
+    const normalizedPathname = normalizeGonePathname(pathname);
+    const normalizedGoneParam = goneParam !== null ? normalizeGonePathname(goneParam) : null;
     const candidateGonePath =
-      goneParam !== null
-        ? normalizeGonePathname(goneParam)
-        : isRetiredGonePath(normalizeGonePathname(pathname))
-        ? normalizeGonePathname(pathname)
+      normalizedGoneParam !== null && isRetiredGonePath(normalizedGoneParam)
+        ? normalizedGoneParam
+        : isRetiredGonePath(normalizedPathname)
+        ? normalizedPathname
         : null;
 
     if (candidateGonePath && isRetiredGonePath(candidateGonePath)) {
