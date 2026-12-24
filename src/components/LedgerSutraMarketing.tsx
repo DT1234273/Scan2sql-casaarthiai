@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Tesseract from 'tesseract.js';
+import { CaSaarthiScanOverlay, useIdleScanOverlay } from './CaSaarthiScanOverlay';
 import {
   acquireGuestDemoToken,
   GUEST_DEMO_MAX_PAYLOAD_BYTES,
@@ -428,6 +429,7 @@ export const LedgerSutraHeroBanner: React.FC<{
   currentPath?: string;
 }> = ({ onOpenWorkspaceTab, onTriggerUpload, onNavigate, savedBillsCount, currentPath = '/' }) => {
   const [heroStage, setHeroStage] = useState<'extract' | 'tally' | 'gstr2b' | 'compare'>('extract');
+  const heroScanOverlay = useIdleScanOverlay(false, 3800);
   const cleanHeroPath = normalizePathname(currentPath);
   const hindiHome = cleanHeroPath === '/hi' ? HINDI_LOCALIZED_ROUTES['/hi'] : null;
 
@@ -758,7 +760,10 @@ export const LedgerSutraHeroBanner: React.FC<{
                   ].map((tab) => (
                     <button
                       key={tab.id}
-                      onClick={() => setHeroStage(tab.id)}
+                      onClick={() => {
+                        heroScanOverlay.dismiss();
+                        setHeroStage(tab.id);
+                      }}
                       className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                         heroStage === tab.id
                           ? 'bg-indigo-600 text-white'
@@ -771,7 +776,17 @@ export const LedgerSutraHeroBanner: React.FC<{
                 </div>
               </div>
 
-              <div className="rounded-xl bg-slate-950/95 border border-slate-800 p-3.5 sm:p-4 text-[11px] sm:text-xs font-mono tabular-nums space-y-2.5 backdrop-blur-xs">
+              <div
+                {...heroScanOverlay.containerProps}
+                className="relative rounded-xl bg-slate-950/95 border border-slate-800 p-3.5 sm:p-4 text-[11px] sm:text-xs font-mono tabular-nums space-y-2.5 backdrop-blur-xs overflow-hidden"
+              >
+                <CaSaarthiScanOverlay
+                  visible={heroScanOverlay.visible}
+                  onDismiss={heroScanOverlay.dismiss}
+                  mode="hero"
+                  hindi={Boolean(hindiHome)}
+                  roundedClassName="rounded-xl"
+                />
                 {heroStage === 'extract' && (
                   <>
                     <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-3">

@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Tesseract from 'tesseract.js';
+import { CaSaarthiScanOverlay, useIdleScanOverlay } from './components/CaSaarthiScanOverlay';
 import {
   acquireGuestDemoToken,
   GUEST_DEMO_MAX_PAYLOAD_BYTES,
@@ -733,6 +734,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   // Processing & Animation State
   const [isProcessing, setIsProcessing] = useState(false);
+  const singleScanOverlay = useIdleScanOverlay(isProcessing, 3800);
   const [scanStepIndex, setScanStepIndex] = useState(0);
   const [ocrProgressPercent, setOcrProgressPercent] = useState<number>(0);
   const [batchStatusText, setBatchStatusText] = useState<string>('');
@@ -2691,6 +2693,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   // ---------------------------------------------------------------------------
   const [batchQueue, setBatchQueue] = useState<BatchQueueItem[]>([]);
   const [isBatchDragOver, setIsBatchDragOver] = useState<boolean>(false);
+  const batchScanOverlay = useIdleScanOverlay(
+    isProcessing || isBatchDragOver || batchQueue.length > 0,
+    3800
+  );
   const batchFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const runBatchQueueItems = async (itemsToRun: BatchQueueItem[], totalInBatch: number) => {
@@ -5587,9 +5593,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
               {/* Multi-File Drag & Drop Zone */}
               <div
+                {...batchScanOverlay.containerProps}
                 onDragOver={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  batchScanOverlay.dismiss();
                   if (!isProcessing) setIsBatchDragOver(true);
                 }}
                 onDragLeave={(e) => {
@@ -5599,14 +5607,21 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 }}
                 onDrop={handleBatchDrop}
                 onClick={() => {
+                  batchScanOverlay.dismiss();
                   if (!isProcessing) batchFileInputRef.current?.click();
                 }}
-                className={`rounded-xl border-2 border-dashed p-4 sm:p-5 transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-between gap-4 ${
+                className={`relative overflow-hidden rounded-xl border-2 border-dashed p-4 sm:p-5 transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-between gap-4 ${
                   isBatchDragOver
                     ? 'border-indigo-500 bg-indigo-500/10'
                     : 'border-[var(--border-color)] hover:border-indigo-500/60 bg-[var(--bg-subtle)]/60'
                 }`}
               >
+                <CaSaarthiScanOverlay
+                  visible={batchScanOverlay.visible}
+                  onDismiss={batchScanOverlay.dismiss}
+                  mode="batch"
+                  roundedClassName="rounded-[10px]"
+                />
                 <div className="flex items-center gap-3.5 text-center sm:text-left flex-col sm:flex-row">
                   <div className="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-500 flex items-center justify-center shrink-0">
                     <Upload className="w-5 h-5" />
@@ -6321,9 +6336,19 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   <div className="p-4 bg-[var(--bg-subtle)]">
                     {!currentPreviewImg ? (
                       <div
-                        onClick={() => fileInputRef.current?.click()}
-                        className="border-2 border-dashed border-[var(--border-color)] hover:border-indigo-500/60 rounded-2xl p-8 text-center cursor-pointer transition-all bg-[var(--bg-card)]"
+                        {...singleScanOverlay.containerProps}
+                        onClick={() => {
+                          singleScanOverlay.dismiss();
+                          fileInputRef.current?.click();
+                        }}
+                        className="relative overflow-hidden border-2 border-dashed border-[var(--border-color)] hover:border-indigo-500/60 rounded-2xl p-8 text-center cursor-pointer transition-all bg-[var(--bg-card)]"
                       >
+                        <CaSaarthiScanOverlay
+                          visible={singleScanOverlay.visible}
+                          onDismiss={singleScanOverlay.dismiss}
+                          mode="single"
+                          roundedClassName="rounded-[14px]"
+                        />
                         <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 text-indigo-500 flex items-center justify-center mx-auto mb-3">
                           <Upload className="w-6 h-6" />
                         </div>
