@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Tesseract from 'tesseract.js';
 import { CaSaarthiScanOverlay, useIdleScanOverlay } from './components/CaSaarthiScanOverlay';
+import { GuidedUploadToReviewRail } from './components/CaSaarthiGuidedStates';
 import {
   acquireGuestDemoToken,
   GUEST_DEMO_MAX_PAYLOAD_BYTES,
@@ -991,6 +992,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   // DEFAULT TO 'bill_wise' (1 Bill = 1 Row!) so normal users never get 20 rows for 1 bill!
   const [masterSheetMode, setMasterSheetMode] = useState<'bill_wise' | 'item_wise'>('bill_wise');
+  const [selectedMasterBillIds, setSelectedMasterBillIds] = useState<string[]>([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState<boolean>(false);
 
   // Listen to Firebase Auth + Live-Site Session state changes
   useEffect(() => {
@@ -4209,6 +4212,146 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
     showToast(`Bill marked as "${newStatus}".`);
   };
 
+  // Keep bulk selection clean when switching clients or after deleting bills
+  useEffect(() => {
+    const validIds = new Set(savedBills.map((b) => b.id));
+    setSelectedMasterBillIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setConfirmBulkDelete(false);
+  }, [savedBills, activeClientId]);
+
+  const toggleMasterBillSelection = (billId: string) => {
+    setConfirmBulkDelete(false);
+    setSelectedMasterBillIds((prev) =>
+      prev.includes(billId) ? prev.filter((id) => id !== billId) : [...prev, billId]
+    );
+  };
+
+  const uniqueVisibleMasterBillIds = useMemo(() => {
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const row of masterSheetRows) {
+      if (row.billId && !seen.has(row.billId)) {
+        seen.add(row.billId);
+        ids.push(row.billId);
+      }
+    }
+    return ids;
+  }, [masterSheetRows]);
+
+  const selectedMasterBillIdSet = useMemo(
+    () => new Set(selectedMasterBillIds),
+    [selectedMasterBillIds]
+  );
+
+  const allVisibleMasterBillsSelected =
+    uniqueVisibleMasterBillIds.length > 0 &&
+    uniqueVisibleMasterBillIds.every((id) => selectedMasterBillIdSet.has(id));
+
+  const toggleSelectAllVisibleMasterBills = () => {
+    setConfirmBulkDelete(false);
+    if (allVisibleMasterBillsSelected) {
+      const visibleSet = new Set(uniqueVisibleMasterBillIds);
+      setSelectedMasterBillIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedMasterBillIds((prev) => {
+        const merged = new Set([...prev, ...uniqueVisibleMasterBillIds]);
+        return Array.from(merged);
+      });
+    }
+  };
+
+  const handleBulkApproveOrRejectBills = (
+    newStatus: BillApprovalStatus,
+    rejectionReason?: string
+  ) => {
+    if (selectedMasterBillIds.length === 0) return;
+    if (currentFirmRole === 'Staff' && (newStatus === 'Approved' || newStatus === 'Rejected')) {
+      showToast(
+        'Role restriction: Only Owner/CA or Reviewer can approve or reject bills / केवल Owner/CA या Reviewer ही बिल स्वीकृत या अस्वीकार कर सकते हैं।'
+      );
+      return;
+    }
+
+    const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const targetSet = new Set(selectedMasterBillIds);
+    let updatedCount = 0;
+    let skippedBlockedCount = 0;
+
+    setSavedBills((prev) =>
+      prev.map((b) => {
+        if (!targetSet.has(b.id)) return b;
+        if (newStatus === 'Approved') {
+          const associatedAnalysis =
+            billBoundaryAnalysisMapRef.current.get(b.id) ||
+            (activeDraftIdentityRef.current === b.id ? liveBoundaryAnalysis : null);
+          const approvalGate = evaluateDay6PersistenceGate(associatedAnalysis, {
+            action: 'approval',
+          });
+          if (approvalGate.blocked) {
+            skippedBlockedCount += 1;
+            return b;
+          }
+        }
+        updatedCount += 1;
+        const entry: BillAuditTrailEntry = {
+          action:
+            newStatus === 'Approved'
+              ? 'Approved'
+              : newStatus === 'Rejected'
+              ? 'Rejected'
+              : 'Submitted for Review',
+          byEmail: currentUser?.email || 'Local CA Reviewer',
+          byRole: currentFirmRole,
+          timestamp: nowStr,
+          note: rejectionReason || `Bulk status updated to ${newStatus}`,
+        };
+        const updated: NoSQLBillRecord = {
+          ...b,
+          approvalStatus: newStatus,
+          rejectionReason: newStatus === 'Rejected' ? rejectionReason || 'Flagged by reviewer' : '',
+          needsReview: newStatus === 'Approved' ? false : b.needsReview,
+          auditTrail: [...(b.auditTrail || []), entry],
+        };
+        if (currentUser) {
+          saveBillToUserAccount(currentUser.uid, updated, activeClientId);
+        }
+        return updated;
+      })
+    );
+
+    setConfirmBulkDelete(false);
+    setSelectedMasterBillIds([]);
+    if (newStatus === 'Approved') {
+      showToast(
+        skippedBlockedCount > 0
+          ? `${updatedCount} approved (${skippedBlockedCount} need review first) / ${updatedCount} बिल स्वीकृत (${skippedBlockedCount} समीक्षा आवश्यक)`
+          : `${updatedCount} bill(s) approved / ${updatedCount} बिल स्वीकृत किए गए।`
+      );
+    } else {
+      showToast(`${updatedCount} bill(s) marked "${newStatus}" / ${updatedCount} बिल अस्वीकार किए गए।`);
+    }
+  };
+
+  const handleBulkDeleteSelectedBills = () => {
+    if (selectedMasterBillIds.length === 0) return;
+    const targetSet = new Set(selectedMasterBillIds);
+    const deleteCount = targetSet.size;
+    setSavedBills((prev) => prev.filter((b) => !targetSet.has(b.id)));
+    setSavedDocuments((prev) => prev.filter((d) => !targetSet.has(d.id)));
+    if (currentUser) {
+      for (const id of targetSet) {
+        deleteBillFromUserAccount(currentUser.uid, id, activeClientId);
+        deleteDocumentFromUserAccount(currentUser.uid, id, activeClientId);
+      }
+    }
+    setSelectedMasterBillIds([]);
+    setConfirmBulkDelete(false);
+    showToast(`Deleted ${deleteCount} bill(s) / ${deleteCount} बिल हटाए गए।`);
+  };
+
   const handleJumpToFixBill = (billId: string) => {
     const target = savedBills.find((b) => b.id === billId);
     if (!target) return;
@@ -5500,6 +5643,29 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               </div>
             </div>
 
+            {/* Guided Upload -> Scan -> Review & Export Strip for Faster CA Turnaround */}
+            <GuidedUploadToReviewRail
+              stage={
+                isProcessing
+                  ? 'scanning'
+                  : previewImages.length > 0 || uploadedFileName || extractedText.trim().length > 0
+                  ? !activePersistenceGate.blocked && sellerGstin.trim() && invoiceNumber.trim()
+                    ? 'ready'
+                    : 'review'
+                  : 'upload'
+              }
+              onStepClick={(step) => {
+                if (step === 'upload') {
+                  if (!isProcessing) fileInputRef.current?.click();
+                } else if (step === 'review') {
+                  document.getElementById('workspace-bill-review-card')?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start',
+                  });
+                }
+              }}
+            />
+
             {/* Dedicated Batch Invoice Upload & File Processing Queue Section */}
             <div className="bg-[var(--bg-card)] rounded-2xl border border-[var(--border-color)] p-4 sm:p-5 shadow-xs space-y-4">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[var(--border-color)] pb-3.5">
@@ -6429,8 +6595,16 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               </div>
 
               {/* RIGHT COLUMN (7 cols): Bill Details & Expandable Product Columns */}
-              <div className="lg:col-span-7 space-y-5">
-                <div className="bg-[var(--bg-card)] rounded-2xl border border-[var(--border-color)] p-5 shadow-xs space-y-5">
+              <div id="workspace-bill-review-card" className="lg:col-span-7 space-y-5 scroll-mt-20">
+                <div
+                  className={`bg-[var(--bg-card)] rounded-2xl border border-[var(--border-color)] p-5 shadow-xs space-y-5 ${
+                    !isProcessing &&
+                    (activeDocumentStatus === 'completed' ||
+                      activeDocumentStatus === 'completed_with_warnings')
+                      ? 'saarthi-review-ready-ring'
+                      : ''
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-color)] pb-4">
                     <div className="flex items-center gap-2.5">
                       <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center">
@@ -6471,6 +6645,57 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                       </button>
                     </div>
                   </div>
+
+                  {/* Quick-Review Action Strip (Save or Upload Next Without Scrolling) */}
+                  {(previewImages.length > 0 || uploadedFileName || extractedText.trim().length > 0) && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums">
+                        <span className="text-[var(--text-muted)]">
+                          GSTIN:{' '}
+                          <strong className={sellerGstin.trim() ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                            {sellerGstin.trim() ? sellerGstin.trim().slice(0, 15) : 'Missing'}
+                          </strong>
+                        </span>
+                        <span className="text-[var(--text-muted)]">
+                          Inv: <strong className="text-[var(--text-main)]">{invoiceNumber.trim() || '—'}</strong>
+                        </span>
+                        <span className="text-[var(--text-muted)]">
+                          Total:{' '}
+                          <strong className="text-indigo-600 dark:text-indigo-400">
+                            ₹{effectiveSaveGrandTotal.toFixed(2)}
+                          </strong>
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          disabled={isProcessing}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-color)] text-[11px] font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>Upload Next</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveCurrentToMasterSheet}
+                          disabled={isProcessing}
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                            activePersistenceGate.blocked
+                              ? 'bg-amber-600 hover:bg-amber-700'
+                              : 'bg-indigo-600 hover:bg-indigo-700'
+                          }`}
+                        >
+                          {activePersistenceGate.blocked ? (
+                            <AlertTriangle className="w-3 h-3" />
+                          ) : (
+                            <CheckCircle2 className="w-3 h-3" />
+                          )}
+                          <span>{activePersistenceGate.blocked ? 'Needs Review' : 'Save Row'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Core Bill Identification Fields (Which Bill, Date, Bill No, Shop Name, GSTIN) */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -7793,6 +8018,84 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 </div>
               )}
 
+              {/* Bulk Selection Action Bar (English + Hindi Labels) */}
+              {selectedMasterBillIds.length > 0 && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--text-main)]">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-600 text-white font-mono tabular-nums text-[11px]">
+                      {selectedMasterBillIds.length}
+                    </span>
+                    <span>
+                      {selectedMasterBillIds.length} bill(s) selected / {selectedMasterBillIds.length} बिल चुने गए
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedMasterBillIds([]);
+                        setConfirmBulkDelete(false);
+                      }}
+                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Clear / चयन हटाएं
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {currentFirmRole !== 'Staff' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleBulkApproveOrRejectBills('Approved')}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve / स्वीकृत करें</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleBulkApproveOrRejectBills('Rejected', 'Bulk flagged for tax / GSTIN review')
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          <span>Reject / अस्वीकार करें</span>
+                        </button>
+                      </>
+                    )}
+
+                    {!confirmBulkDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBulkDelete(true)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600/15 hover:bg-rose-600 hover:text-white text-rose-600 dark:text-rose-400 border border-rose-500/30 text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete / हटाएं</span>
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleBulkDeleteSelectedBills}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Confirm ({selectedMasterBillIds.length}) / पक्का हटाएं</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkDelete(false)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-color)] text-[11px] font-semibold text-[var(--text-main)] cursor-pointer whitespace-nowrap"
+                        >
+                          Cancel / रद्द
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div
                 ref={masterTableScrollRef}
                 onScroll={handleMasterTableScroll}
@@ -7801,6 +8104,17 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 <table className="w-full text-left border-collapse">
                   <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)] shadow-2xs">
                     <tr className="bg-[var(--bg-subtle)] text-[11px] font-bold uppercase text-[var(--text-muted)] border-b border-[var(--border-color)]">
+                      <th className="py-3 px-3 w-10">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleMasterBillsSelected}
+                          onChange={toggleSelectAllVisibleMasterBills}
+                          disabled={uniqueVisibleMasterBillIds.length === 0}
+                          aria-label="Select all visible bills / सभी दिखाई देने वाले बिल चुनें"
+                          title="Select all visible bills / सभी दिखाई देने वाले बिल चुनें"
+                          className="w-4 h-4 rounded accent-indigo-600 cursor-pointer disabled:opacity-40 align-middle"
+                        />
+                      </th>
                       <th className="py-3 px-3 w-12">#</th>
                       {activeSelectedColumnDefs.map((col) => (
                         <th
@@ -7819,22 +8133,26 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                     {masterSheetRows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={activeSelectedColumnDefs.length + 2}
+                          colSpan={activeSelectedColumnDefs.length + 3}
                           className="py-12 text-center text-[var(--text-muted)]"
                         >
                           No bills match the current filter. Upload a PDF or Image bill in the Scanner tab to add your first row!
+                          <span className="block text-[11px] mt-1">
+                            इस फ़िल्टर के लिए कोई बिल नहीं मिला। पहला बिल जोड़ने के लिए स्कैनर टैब से PDF या फोटो अपलोड करें।
+                          </span>
                         </td>
                       </tr>
                     ) : (
                       <>
                         {virtualMasterWindow.paddingTop > 0 && (
                           <tr aria-hidden="true" style={{ height: `${virtualMasterWindow.paddingTop}px` }}>
-                            <td colSpan={activeSelectedColumnDefs.length + 2} className="p-0 border-0" />
+                            <td colSpan={activeSelectedColumnDefs.length + 3} className="p-0 border-0" />
                           </tr>
                         )}
                         {virtualMasterWindow.visibleRows.map((row, visibleIdx) => {
                           const idx = virtualMasterWindow.startIndex + visibleIdx;
                           const isNewlyAdded = recentlyAddedBillIdSet.has(row.billId);
+                          const isSelected = selectedMasterBillIdSet.has(row.billId);
                           const billObj = savedBills.find((b) => b.id === row.billId);
                           const approvalStatus = billObj?.approvalStatus || 'Approved';
                           return (
@@ -7843,8 +8161,17 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                               style={{ height: `${MASTER_ROW_HEIGHT}px` }}
                               className={`${
                                 isNewlyAdded ? 'excel-row-newly-added' : 'excel-row-slide-in'
-                              } hover:bg-[var(--bg-subtle)]/60`}
+                              } ${isSelected ? 'bg-indigo-500/10' : 'hover:bg-[var(--bg-subtle)]/60'}`}
                             >
+                              <td className="py-2 px-3 whitespace-nowrap">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => toggleMasterBillSelection(row.billId)}
+                                  aria-label={`Select bill ${row.billId} / बिल चुनें`}
+                                  className="w-4 h-4 rounded accent-indigo-600 cursor-pointer align-middle"
+                                />
+                              </td>
                               <td className="py-2 px-3 font-mono text-[var(--text-muted)] whitespace-nowrap">
                                 <span className="inline-flex items-center gap-1.5">
                                   <span>{idx + 1}</span>
@@ -7931,7 +8258,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                         })}
                         {virtualMasterWindow.paddingBottom > 0 && (
                           <tr aria-hidden="true" style={{ height: `${virtualMasterWindow.paddingBottom}px` }}>
-                            <td colSpan={activeSelectedColumnDefs.length + 2} className="p-0 border-0" />
+                            <td colSpan={activeSelectedColumnDefs.length + 3} className="p-0 border-0" />
                           </tr>
                         )}
                       </>
@@ -7940,6 +8267,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   {masterSheetRows.length > 0 && (
                     <tfoot className="sticky bottom-0 z-10 bg-[var(--bg-card)] shadow-[0_-1px_0_var(--border-color)]">
                       <tr className="bg-indigo-600/10 border-t-2 border-indigo-500/30 font-bold text-xs">
+                        <td />
                         <td className="py-3 px-3 text-indigo-500">SUM</td>
                         {activeSelectedColumnDefs.map((col, i) => (
                           <td

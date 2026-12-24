@@ -580,4 +580,30 @@
   color: var(--brand-800) !important;
 }
 
+@keyframes saarthi-rail-flow {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.saarthi-rail-flow {
+  animation: saarthi-rail-flow 1.8s ease-in-out infinite;
+}
+
+@keyframes saarthi-review-ready-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.35);
+  }
+  100% {
+    box-shadow: 0 0 0 12px rgba(16, 185, 129, 0);
+  }
+}
+
+.saarthi-review-ready-ring {
+  animation: saarthi-review-ready-ring 0.9s ease-out 1;
+}
+
 

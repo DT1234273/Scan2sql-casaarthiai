@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Tesseract from 'tesseract.js';
 import { CaSaarthiScanOverlay, useIdleScanOverlay } from './CaSaarthiScanOverlay';
+import { DemoInvoiceScanVeil, GuidedUploadToReviewRail } from './CaSaarthiGuidedStates';
 import {
   acquireGuestDemoToken,
   GUEST_DEMO_MAX_PAYLOAD_BYTES,
@@ -568,6 +569,24 @@ export const LedgerSutraHeroBanner: React.FC<{
                       : '🔒 Hybrid Cloud & Local Fallback OCR | Client-Scoped Isolation & Instant Deletion'}
                   </span>
                 </p>
+
+                <GuidedUploadToReviewRail
+                  stage={heroStage === 'tally' || heroStage === 'gstr2b' ? 'review' : 'upload'}
+                  hindi={Boolean(hindiHome)}
+                  compact
+                  className="max-w-xl"
+                  onStepClick={(step) => {
+                    if (step === 'upload') {
+                      onOpenWorkspaceTab('scanner', 'ca_mode');
+                      onTriggerUpload?.();
+                    } else if (step === 'scanning') {
+                      scrollToSection('live-no-login-demo');
+                    } else {
+                      heroScanOverlay.dismiss();
+                      setHeroStage('tally');
+                    }
+                  }}
+                />
               </div>
             </div>
 
@@ -1461,7 +1480,8 @@ export const LedgerSutraHomepageSections: React.FC<{
         {/* Split Invoice Document Preview (Left) + 4-Way Inspector (Right) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
           {/* Left: Interactive Document Sheet View */}
-          <div className="lg:col-span-5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-subtle)] p-4 sm:p-5 flex flex-col justify-between space-y-4">
+          <div className="relative overflow-hidden lg:col-span-5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-subtle)] p-4 sm:p-5 flex flex-col justify-between space-y-4">
+            <DemoInvoiceScanVeil active={customDemoLoading} hindi={isHindi} />
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 border-b border-[var(--border-color)] pb-3">
                 <div className="min-w-0">
@@ -1551,6 +1571,24 @@ export const LedgerSutraHomepageSections: React.FC<{
                   ₹{displayedInvoice.grandTotal.toLocaleString('en-IN')}
                 </span>
               </div>
+
+              {customDemoResult && !customDemoLoading && (
+                <div className="pt-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-emerald-500/25">
+                  <span className="text-[11px] font-sans font-semibold text-emerald-700 dark:text-emerald-400">
+                    {isHindi
+                      ? 'स्कैन तैयार — सेव और Tally XML एक्सपोर्ट के लिए वर्कस्पेस खोलें'
+                      : 'Scan ready — save & export Tally XML in workspace'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenWorkspaceTab('scanner', 'ca_mode')}
+                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-sans font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <span>{isHindi ? 'वर्कस्पेस खोलें' : 'Open Workspace'}</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
