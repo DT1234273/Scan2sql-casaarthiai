@@ -4,12 +4,90 @@ export const DEFAULT_OG_IMAGE = `${SITE_DOMAIN}/og-default.png`;
 export const DEFAULT_OG_IMAGE_ALT =
   'CA Saarthi AI — GST Invoice OCR, TallyPrime XML Export & GSTR-2B Reconciliation for Indian CA Firms';
 
+export const BRAND_ALTERNATE_NAMES = ['CA Sarthi', 'CA Sarthi AI', 'CA Saarthi'] as const;
+
 export const DEFAULT_CA_AUTHOR = {
   name: 'CA Saarthi AI Editorial Team',
   credentials: 'GST & Accounting Workflow Documentation Team',
   bio: 'Maintained by the CA Saarthi AI product and tax-automation engineering team for Indian CA practices.',
   url: `${SITE_DOMAIN}/about`,
 };
+
+export interface RelatedWorkflowLink {
+  href: string;
+  label: string;
+}
+
+const DEFAULT_RELATED_WORKFLOW_LINKS: RelatedWorkflowLink[] = [
+  { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+  { href: '/gstr-2b-reconciliation-excel', label: 'GSTR-2B Reconciliation in Excel Tool' },
+  { href: '/gst-invoice-to-tally', label: 'GST Invoice to TallyPrime XML' },
+];
+
+const ARTICLE_RELATED_WORKFLOW_LINKS: Record<string, RelatedWorkflowLink[]> = {
+  'gstr-2b-reconciliation-in-excel-step-by-step': [
+    { href: '/gstr-2b-reconciliation-excel', label: 'GSTR-2B Reconciliation in Excel Tool' },
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+    {
+      href: '/blog/how-to-find-duplicate-purchase-invoices-before-filing-gst',
+      label: 'Find Duplicate Purchase Invoices Before GST',
+    },
+  ],
+  'how-to-import-purchase-invoices-into-tallyprime-from-pdf': [
+    { href: '/gst-invoice-to-tally', label: 'GST Invoice to TallyPrime XML' },
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+    { href: '/gstr-2b-reconciliation-excel', label: 'GSTR-2B Reconciliation in Excel Tool' },
+  ],
+  'ocr-for-gst-invoices-complete-guide': [
+    { href: '/document-scanning-software', label: 'Document Scanning Software for CA Firms' },
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+    { href: '/invoice-ocr-for-ca', label: 'Invoice OCR for CA Firms' },
+  ],
+  'convert-purchase-bills-to-excel-accounting': [
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+    { href: '/gstr-2b-reconciliation-excel', label: 'GSTR-2B Reconciliation in Excel Tool' },
+    { href: '/gst-invoice-to-tally', label: 'GST Invoice to TallyPrime XML' },
+  ],
+  'how-to-find-duplicate-purchase-invoices-before-filing-gst': [
+    { href: '/gstr-2b-reconciliation-excel', label: 'GSTR-2B Reconciliation in Excel Tool' },
+    { href: '/gst-invoice-to-tally', label: 'GST Invoice to TallyPrime XML' },
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+  ],
+  'automate-invoice-data-entry-ca-firms': [
+    { href: '/invoice-ocr-for-ca', label: 'Invoice OCR for CA Firms' },
+    { href: '/bulk-invoice-processing-for-ca', label: 'Bulk Invoice Processing for CA Firms' },
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+  ],
+  'common-errors-manual-invoice-entry': [
+    { href: '/invoice-ocr-for-ca', label: 'Invoice OCR for CA Firms' },
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+    { href: '/gst-invoice-to-tally', label: 'GST Invoice to TallyPrime XML' },
+  ],
+  'digital-document-workflow-chartered-accountants': [
+    { href: '/document-scanning-software', label: 'Document Scanning Software for CA Firms' },
+    { href: '/bulk-invoice-processing-for-ca', label: 'Bulk Invoice Processing for CA Firms' },
+    { href: '/invoice-ocr-for-ca', label: 'Invoice OCR for CA Firms' },
+  ],
+  'gst-invoice-fields-checklist-verification': [
+    { href: '/gst-invoice-data-extraction', label: 'GST Invoice Data Extraction' },
+    { href: '/invoice-ocr-for-ca', label: 'Invoice OCR for CA Firms' },
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+  ],
+  'ai-document-processing-for-tax-consultants': [
+    { href: '/invoice-automation-for-accountants', label: 'Invoice Automation for Accountants' },
+    { href: '/pdf-invoice-to-excel', label: 'PDF Invoice to Excel (.XLSX) Converter' },
+    { href: '/gstr-2b-reconciliation-excel', label: 'GSTR-2B Reconciliation in Excel Tool' },
+  ],
+  'organize-client-bills-monthly-gst-compliance': [
+    { href: '/bulk-invoice-processing-for-ca', label: 'Bulk Invoice Processing for CA Firms' },
+    { href: '/document-scanning-software', label: 'Document Scanning Software for CA Firms' },
+    { href: '/gstr-2b-reconciliation-excel', label: 'GSTR-2B Reconciliation in Excel Tool' },
+  ],
+};
+
+export function getRelatedWorkflowLinks(slug: string): RelatedWorkflowLink[] {
+  return ARTICLE_RELATED_WORKFLOW_LINKS[slug] ?? DEFAULT_RELATED_WORKFLOW_LINKS;
+}
 
 export interface FaqItem {
   question: string;
@@ -46,9 +124,9 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
     slug: 'how-to-import-purchase-invoices-into-tallyprime-from-pdf',
     path: '/blog/how-to-import-purchase-invoices-into-tallyprime-from-pdf',
     title: 'How to Import Purchase Invoices into TallyPrime from PDF (XML Guide)',
-    metaTitle: 'How to Import PDF Purchase Invoices into TallyPrime (XML) | CA Saarthi AI',
+    metaTitle: 'Import PDF Invoices to TallyPrime (XML) | CA Saarthi AI',
     metaDescription:
-      'Step-by-step guide to converting PDF purchase invoices into TallyPrime XML vouchers (Alt + O > Import > Vouchers) with GST ledger mapping, Credit Note reversal signs, and pre-export validation.',
+      'Convert PDF purchase bills into downloadable TallyPrime XML vouchers (Alt + O > Import > Vouchers). GST mapping, duplicate checks & Day Book review.',
     category: 'TallyPrime Automation',
     readTime: '9 min read',
     publishedDate: '2026-11-02',
@@ -100,14 +178,17 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
         ],
       },
       {
-        heading: '5. Known Limitations & Practical Troubleshooting in TallyPrime',
+        heading: '5. Duplicate-Import Handling, Day Book Verification & Known Limitations',
         paragraphs: [
-          'Before importing into a live client company, always take a Tally company backup or test in a dummy company first. Keep these technical boundaries in mind:',
+          'Before importing into a live client company, always take a TallyPrime company backup (Alt + Y > Backup) or test the XML file in a copy of the company first. Keep these duplicate-import checks and post-import verification steps in your team SOP:',
         ],
         checklist: [
           'Accounting Voucher View vs. Item Invoice View: Generated XML posts ledger-level accounting vouchers (`<ISINVOICE>No</ISINVOICE>`) with item descriptions summarized in `<NARRATION>`, rather than creating stock item masters in Tally inventory.',
           'Ledger Name Matching: If "Auto-create missing Supplier Party Ledgers" is turned off, every supplier name and tax ledger in the XML must already exist in TallyPrime with the exact spelling.',
-          'Duplicate Voucher Imports: Importing the same XML file twice into TallyPrime can create duplicate vouchers unless voucher numbering/reference checks are configured in Tally.',
+          'Prevent Duplicate Voucher Imports: Re-importing the same XML file creates duplicate vouchers in TallyPrime unless controlled. Use TallyPrime’s import duplicate check option ("Ignore duplicates" where applicable for master/voucher matching) and maintain a clear import cutoff log per client batch—never import the same dated `.xml` batch twice into the same company.',
+          'Check Supplier Invoice Number Duplicates: In TallyPrime, configure the Purchase voucher type to warn or prevent duplicate Supplier Invoice Numbers if your workflow supports it, and clear any duplicate warnings in CA Saarthi AI’s Pre-Export Validation gate before downloading XML.',
+          'Post-Import Day Book Verification: Immediately after importing, press Alt + G (Go To) > Day Book (or Gateway of Tally > Display More Reports > Day Book), press Alt + F2 to filter the batch period, and press F4 (Voucher Type) > Purchase (or Credit Note / Debit Note). Confirm the voucher count, supplier party ledger, Supplier Invoice No., taxable value, CGST/SGST/IGST/Cess amounts, and net grand total match your CA Saarthi AI export summary before closing the review.',
+          'Spot-Check Purchase Register & GSTR-2B Alignment: Open a few sample vouchers from Day Book (Enter) to inspect bill-wise New Ref allocations and GST ledger splits, then export or keep the same purchase batch ready for monthly GSTR-2B reconciliation.',
         ],
       },
     ],
@@ -133,9 +214,9 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
     slug: 'gstr-2b-reconciliation-in-excel-step-by-step',
     path: '/blog/gstr-2b-reconciliation-in-excel-step-by-step',
     title: 'GSTR-2B Reconciliation in Excel: Step-by-Step 2B vs Books Guide for CA Firms',
-    metaTitle: 'GSTR-2B Reconciliation in Excel (2B vs Books Utility) | CA Saarthi AI',
+    metaTitle: 'GSTR-2B Reconciliation in Excel Guide | CA Saarthi AI',
     metaDescription:
-      'Reconcile GSTR-2B with purchase books in Excel step by step. Match portal JSON or Excel files, resolve invoice format mismatches, and export a 7-sheet working paper.',
+      'Step-by-step GSTR-2B vs purchase books reconciliation in Excel. Copy normalization & XLOOKUP formulas, handle B2B/B2BA/CDNR sheets, and export 7-sheet .xlsx.',
     category: 'GST Reconciliation',
     readTime: '10 min read',
     publishedDate: '2026-11-03',
@@ -192,7 +273,34 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
         ],
       },
       {
-        heading: '4. Common GSTR-2B vs. Books Mismatch Cases & Practical CA Resolution',
+        heading: '4. Copy-Pasteable Excel Formulas for GSTR-2B vs. Books Reconciliation',
+        paragraphs: [
+          'If you are building a manual reconciliation sheet in Microsoft Excel before running automated checks, lay out both your `PurchaseRegister` sheet and your `GSTR2B` sheet with identical columns (row 2 as the first data row): `A` = Supplier GSTIN, `B` = Invoice Number, `C` = Invoice Date, and `D` = Total GST (used here as a simplified tax-only example). Use identical normalization and composite-key formulas in columns `E`, `F`, and `G` on **both** sheets so every supplier key aligns safely and blank rows never collide.',
+          'Important scope note: the lookup and tolerance formulas in columns `H`–`J` below compare **Total GST only** as a simplified spreadsheet example and do **not** perform a complete GSTR-2B reconciliation on their own. By contrast, CA Saarthi AI’s Pass 1 engine (`reconcileBooksWithGstr2b`) checks **all three amounts**—Taxable Value, Total GST, and Invoice Value—against your configurable tolerance (default `±₹1.00`), checks Invoice Date differences (`DATE_MISMATCH`), and then runs Pass 2 fuzzy fallback (`max(tolerance, ₹2.00)`) on Taxable Value or Grand Total with matching/blank dates.',
+        ],
+        checklist: [
+          'Optional Helper Column `E` — Strip Separators & Uppercase (matches `normalizeInvoiceNoForRecon` regex `[\\s/\\\\\\-_.,#]+`, plus `CLEAN` & `CHAR(160)` for non-breaking spaces; put on BOTH sheets): `=IF(TRIM(B2)="","",UPPER(TRIM(CLEAN(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(B2,"/",""),"\\",""),"-",""),"_",""),".",""),",",""),"#","")," ",""),CHAR(160),"")))))`',
+          'Helper Column `F` — Strip Leading Zeros Safely (no `VALUE()`, works on blank, numeric, all-zero, and alphanumeric strings in Excel 2016–365 & Google Sheets without Ctrl+Shift+Enter; put on BOTH sheets): `=IF(E2="","",IFERROR(MID(E2,MATCH(TRUE,INDEX(MID(E2,ROW(INDIRECT("1:"&LEN(E2))),1)<>"0",0),0),LEN(E2)),""))` — this mirrors `.replace(/^0+/, "")` exactly (`00458` → `458`, `00INV/01` → `INV01`, `INV/00458` → `INV00458`, `000` → blank `""`, blank → blank `""`). Note: Excel automatically drops leading zeros if an invoice number is entered as a plain numeric cell; format column `B` as Text if you need raw leading zeros preserved visually.',
+          'Composite Key Column `G` — GSTIN + Normalized Invoice Number (put on BOTH `PurchaseRegister` and `GSTR2B`; returns blank `""` if either GSTIN or normalized invoice number is blank so blank rows never create `"|"` keys or falsely match): `=IF(OR(TRIM(A2)="",F2=""),"",UPPER(TRIM(A2))&"|"&F2)`',
+          'Lookup 2B Tax Amount Column `H` — Excel 365 / Excel 2021 (`XLOOKUP`, returns blank `""` for blank rows): `=IF(G2="","",IFERROR(XLOOKUP(G2,GSTR2B!$G$2:$G$5000,GSTR2B!$D$2:$D$5000,"Not in 2B"),"Check"))`',
+          'Lookup 2B Tax Amount Column `H` — Classic Excel 2016 / 2019 (`INDEX/MATCH` alternative using the exact same `G` composite key): `=IF(G2="","",IFERROR(INDEX(GSTR2B!$D$2:$D$5000,MATCH(G2,GSTR2B!$G$2:$G$5000,0)),"Not in 2B"))`',
+          'Simplified Tax Difference Column `I` (Tax diff only — verify Taxable Value and Invoice Value separately when reconciling manually): `=IF(AND(G2<>"",ISNUMBER(H2)),D2-H2,"")`',
+          'Simplified `±₹1.00` Rounding Tolerance Status Column `J` (blank rows return `""` and are never marked matched): `=IF(G2="","",IF(NOT(ISNUMBER(H2)),"In Books Not 2B",IF(ABS(D2-H2)<=1,"Matched (Within Rs 1)","Amount Mismatch")))` — replace `1` with your firm’s chosen rupee tolerance. Remember to check Taxable Value, Invoice Value, and Invoice Date separately in manual Excel sheets; CA Saarthi AI automates all three amount checks plus Pass 2 fuzzy fallback (`max(tolerance, ₹2.00)` on the same normalized date).',
+        ],
+      },
+      {
+        heading: '5. Handling B2B, B2BA, and CDNR Sheets in Your Portal GSTR-2B Download',
+        paragraphs: [
+          'The official GST portal GSTR-2B Excel workbook separates supplier entries into distinct worksheets. Review each section carefully before finalizing GSTR-3B Table 4 figures—and note that CA Saarthi AI’s automated GSTR-2B parser matches the regular `B2B` (`docdata.b2b`) supplier invoice section, so `B2BA`, `CDNR`, and `ISD` entries require separate manual review in your Excel working paper.',
+        ],
+        checklist: [
+          'B2B (Regular Invoices): Primary schedule of supplier tax invoices and debit notes. Match this tab against your Purchase Register using the GSTIN + normalized invoice number composite key above.',
+          'B2BA (Amended B2B Invoices): Revisions filed by suppliers for prior-period invoices. Cross-reference each amended row against its original invoice reference so you adjust the earlier entry rather than double-counting both the original and amended invoice values.',
+          'CDNR (Credit and Debit Notes): Keep sign conventions consistent—credit notes reduce eligible ITC and should be treated as negative values (or reconciled in a dedicated CDNR tab), whereas debit notes increase ITC. Do not mix unsigned credit note totals into positive purchase invoice sums.',
+        ],
+      },
+      {
+        heading: '6. Common GSTR-2B vs. Books Mismatch Cases & Practical CA Resolution',
         paragraphs: [
           'Every reconciliation row in CA Saarthi AI falls into one of 6 deterministic status buckets, each requiring a specific accounting or compliance action before filing GSTR-3B:',
         ],
@@ -206,7 +314,7 @@ export const RESOURCE_ARTICLES: ResourceArticleSpec[] = [
         ],
       },
       {
-        heading: '5. Inside the 7-Sheet GSTR-2B Reconciliation Excel Workbook (.XLSX)',
+        heading: '7. Inside the 7-Sheet GSTR-2B Reconciliation Excel Workbook (.XLSX)',
         paragraphs: [
           'In the CA Saarthi AI workspace, open the "GSTR-2B Reconciliation (JSON / Excel)" tab. You can upload your official GST portal GSTR-2B `.json` file (`docdata.b2b` structure) or portal `.xlsx` / `.xls` workbook—or click "Simulate 2B from Current Books" to test the workflow immediately with a realistic synthetic dataset.',
           'When you click "Export Multi-Sheet Report (.xlsx)" (`exportReconciliationReportToExcel`), CA Saarthi AI generates and downloads `CASaarthiAI_GSTR2B_Reconciliation_<ClientName>.xlsx` containing 7 structured worksheets:',
@@ -773,6 +881,7 @@ export function syncBlogDocumentSeoTags(pathname: string): void {
       '@type': 'Organization',
       '@id': `${SITE_DOMAIN}/#organization`,
       name: BRAND_NAME,
+      alternateName: [...BRAND_ALTERNATE_NAMES],
       url: `${SITE_DOMAIN}/`,
       logo: {
         '@type': 'ImageObject',

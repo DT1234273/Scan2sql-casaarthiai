@@ -241,6 +241,65 @@ service cloud.firestore {
         && data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
+    // Helper: Verify authenticated user holds an active Enterprise subscription
+    function hasEnterprisePlan(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/subscriptions/current)
+        && get(/databases/$(database)/documents/users/$(userId)/subscriptions/current).data.status == 'active'
+        && get(/databases/$(database)/documents/users/$(userId)/subscriptions/current).data.planId == 'enterprise';
+    }
+
+    // Helper: Strict server-enforced plan pricing integrity during temporary ₹0 launch offer
+    function isValidSubscriptionPlanPricing(data) {
+      return (data.planId == 'starter'
+          && data.originalPriceInr == 0
+          && data.offerPriceInr == 0
+          && data.isLaunchOffer == false
+          && data.paymentStatus == 'free_tier')
+        || (data.planId == 'pro'
+          && data.originalPriceInr == 1499
+          && data.offerPriceInr == 0
+          && data.isLaunchOffer == true
+          && data.paymentStatus == 'launch_offer_waived')
+        || (data.planId == 'enterprise'
+          && data.originalPriceInr == 3999
+          && data.offerPriceInr == 0
+          && data.isLaunchOffer == true
+          && data.paymentStatus == 'launch_offer_waived');
+    }
+
+    // Strict UserSubscription validator
+    function isValidSubscription(data, userId, subId) {
+      let keys = [
+        'id',
+        'ownerId',
+        'planId',
+        'planName',
+        'status',
+        'billingCycle',
+        'originalPriceInr',
+        'offerPriceInr',
+        'isLaunchOffer',
+        'paymentStatus',
+        'subscribedAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(keys)
+        && data.keys().hasOnly(keys)
+        && data.id is string && data.id == subId && subId == 'current'
+        && data.ownerId is string && data.ownerId == userId
+        && data.planId is string && (data.planId == 'starter' || data.planId == 'pro' || data.planId == 'enterprise')
+        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 80
+        && data.status is string && data.status == 'active'
+        && data.billingCycle is string && data.billingCycle == 'monthly'
+        && data.originalPriceInr is int
+        && data.offerPriceInr is int
+        && data.isLaunchOffer is bool
+        && data.paymentStatus is string
+        && isValidSubscriptionPlanPricing(data)
+        && data.subscribedAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
     // User profile & settings document
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -374,7 +433,8 @@ service cloud.firestore {
           && isValidId(memberId)
           && isOwner(userId)
           && userFirmRole(userId) == 'owner'
-          && isValidTeamMember(request.resource.data, userId, memberId);
+          && isValidTeamMember(request.resource.data, userId, memberId)
+          && hasEnterprisePlan(userId);
         allow update: if isValidId(userId)
           && isValidId(memberId)
           && isOwner(userId)
@@ -402,7 +462,8 @@ service cloud.firestore {
           && isValidId(keyId)
           && isOwner(userId)
           && userFirmRole(userId) == 'owner'
-          && isValidUserApiKey(request.resource.data, userId, keyId);
+          && isValidUserApiKey(request.resource.data, userId, keyId)
+          && hasEnterprisePlan(userId);
         allow update: if isValidId(userId)
           && isValidId(keyId)
           && isOwner(userId)
@@ -419,6 +480,36 @@ service cloud.firestore {
           && request.resource.data.keyHash == resource.data.keyHash
           && request.resource.data.createdAt == resource.data.createdAt;
         allow delete: if isValidId(userId) && isValidId(keyId) && isOwner(userId) && userFirmRole(userId) == 'owner';
+      }
+
+      // Per-user active subscription & launch offer state (/users/{userId}/subscriptions/current)
+      match /subscriptions/{subId} {
+        allow get: if isValidId(userId) && isValidId(subId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(subId)
+          && isOwner(userId)
+          && isValidSubscription(request.resource.data, userId, subId)
+          && request.resource.data.subscribedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(subId)
+          && isOwner(userId)
+          && isValidSubscription(request.resource.data, userId, subId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'planId',
+            'planName',
+            'status',
+            'billingCycle',
+            'originalPriceInr',
+            'offerPriceInr',
+            'isLaunchOffer',
+            'paymentStatus',
+            'updatedAt'
+          ])
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.subscribedAt == resource.data.subscribedAt;
+        allow delete: if isValidId(userId) && isValidId(subId) && isOwner(userId);
       }
 
       // Legacy root bills & documents (read & delete permitted for migration to /clients/client_default)

@@ -15,6 +15,7 @@ import {
   doc,
   getDoc,
   setDoc,
+  updateDoc,
   deleteDoc,
   collection,
   query,
@@ -45,6 +46,12 @@ import {
   type AccountDataDeletionResult,
   type FirestoreAccountDeletionAdapter,
 } from './accountDeletion';
+import {
+  SUBSCRIPTION_PLANS,
+  isValidSubscriptionPlanId,
+  type SubscriptionPlanId,
+  type UserSubscriptionRecord,
+} from './subscriptionPlans';
 
 interface FirebaseAppletConfigShape {
   apiKey?: string;
@@ -964,9 +971,78 @@ function createFirestoreAccountDeletionAdapter(): FirestoreAccountDeletionAdapte
       await deleteDoc(doc(db, 'users', uid, 'apiKeys', keyId));
     },
     deleteUserProfile: async (uid: string) => {
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'subscriptions', 'current'));
+      } catch {
+        // subscription doc may not exist
+      }
       await deleteDoc(doc(db, 'users', uid));
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Per-User Subscription CRUD (/users/{uid}/subscriptions/current)
+// ---------------------------------------------------------------------------
+export async function saveUserSubscriptionToFirestore(
+  userId: string,
+  planId: SubscriptionPlanId
+): Promise<UserSubscriptionRecord | null> {
+  if (!isAuthenticatedOwner(userId)) {
+    throw new Error('Please sign in with a verified Google account to activate a subscription.');
+  }
+  const spec = SUBSCRIPTION_PLANS[planId];
+  const uid = userId;
+  const path = `users/${uid}/subscriptions/current`;
+  const ref = doc(db, 'users', uid, 'subscriptions', 'current');
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        planId: spec.id,
+        planName: spec.name,
+        status: 'active',
+        billingCycle: 'monthly',
+        originalPriceInr: spec.originalPriceInr,
+        offerPriceInr: spec.offerPriceInr,
+        isLaunchOffer: spec.isLaunchOffer,
+        paymentStatus: spec.paymentStatus,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: 'current',
+        ownerId: uid,
+        planId: spec.id,
+        planName: spec.name,
+        status: 'active',
+        billingCycle: 'monthly',
+        originalPriceInr: spec.originalPriceInr,
+        offerPriceInr: spec.offerPriceInr,
+        isLaunchOffer: spec.isLaunchOffer,
+        paymentStatus: spec.paymentStatus,
+        subscribedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      id: 'current',
+      ownerId: uid,
+      planId: spec.id,
+      planName: spec.name,
+      status: 'active',
+      billingCycle: 'monthly',
+      originalPriceInr: spec.originalPriceInr,
+      offerPriceInr: spec.offerPriceInr,
+      isLaunchOffer: spec.isLaunchOffer,
+      paymentStatus: spec.paymentStatus,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return null;
+  }
 }
 
 export async function deleteEntireUserAccountDataFromFirestore(
@@ -1014,6 +1090,7 @@ export function subscribeToUserAccountHistory(
     onClientsUpdate?: (clients: CAClientProfile[]) => void;
     onTeamMembersUpdate?: (members: TeamMemberRecord[]) => void;
     onApiKeysUpdate?: (keys: UserApiKeyRecord[]) => void;
+    onSubscriptionUpdate?: (subscription: UserSubscriptionRecord | null) => void;
     onTallySettingsUpdate?: (settings: TallySettings) => void;
     onProfileUpdate?: (profile: {
       userMode?: 'normal_user' | 'ca_mode';
@@ -1242,6 +1319,52 @@ export function subscribeToUserAccountHistory(
     }
   );
 
+  const unsubSubscription = onSnapshot(
+    doc(db, 'users', uid, 'subscriptions', 'current'),
+    (snap) => {
+      if (!callbacks.onSubscriptionUpdate) return;
+      if (!snap.exists()) {
+        callbacks.onSubscriptionUpdate(null);
+        return;
+      }
+      const d = snap.data();
+      const rawPlanId = d.planId;
+      if (!isValidSubscriptionPlanId(rawPlanId)) {
+        callbacks.onSubscriptionUpdate(null);
+        return;
+      }
+      const spec = SUBSCRIPTION_PLANS[rawPlanId];
+      const subscribedAt =
+        d.subscribedAt && typeof d.subscribedAt.toDate === 'function'
+          ? d.subscribedAt.toDate().toISOString()
+          : undefined;
+      const updatedAt =
+        d.updatedAt && typeof d.updatedAt.toDate === 'function'
+          ? d.updatedAt.toDate().toISOString()
+          : undefined;
+      callbacks.onSubscriptionUpdate({
+        id: 'current',
+        ownerId: String(d.ownerId || uid),
+        planId: rawPlanId,
+        planName: String(d.planName || spec.name),
+        status: d.status === 'active' ? 'active' : 'active',
+        billingCycle: 'monthly',
+        originalPriceInr:
+          typeof d.originalPriceInr === 'number' ? d.originalPriceInr : spec.originalPriceInr,
+        offerPriceInr:
+          typeof d.offerPriceInr === 'number' ? d.offerPriceInr : spec.offerPriceInr,
+        isLaunchOffer: Boolean(d.isLaunchOffer ?? spec.isLaunchOffer),
+        paymentStatus:
+          d.paymentStatus === 'launch_offer_waived' ? 'launch_offer_waived' : 'free_tier',
+        subscribedAt,
+        updatedAt,
+      });
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.GET, `users/${uid}/subscriptions/current`);
+    }
+  );
+
   return () => {
     unsubProfile();
     unsubClients();
@@ -1249,5 +1372,6 @@ export function subscribeToUserAccountHistory(
     unsubDocs();
     unsubTeam();
     unsubKeys();
+    unsubSubscription();
   };
 }

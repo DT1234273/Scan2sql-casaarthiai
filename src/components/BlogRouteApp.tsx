@@ -6,6 +6,7 @@ import {
   SITE_DOMAIN,
   findBlogArticleByPath,
   getCanonicalBlogPath,
+  getRelatedWorkflowLinks,
   isBlogRoutePath,
   syncBlogDocumentSeoTags,
 } from '../blogData';
@@ -464,31 +465,19 @@ export const BlogRouteApp: React.FC<BlogRouteAppProps> = ({ initialPath, onEnter
               ))}
 
               <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-color)] text-xs text-[var(--text-muted)] leading-relaxed">
-                <strong className="text-[var(--text-main)]">Related {BRAND_NAME} Workflows:</strong> Automate{' '}
-                <a
-                  href="/gst-invoice-to-tally"
-                  onClick={(e) => handleLinkClick(e, '/gst-invoice-to-tally')}
-                  className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
-                >
-                  GST Invoice to TallyPrime XML Import
-                </a>
-                , run 6-status{' '}
-                <a
-                  href="/gstr-2b-reconciliation-excel"
-                  onClick={(e) => handleLinkClick(e, '/gstr-2b-reconciliation-excel')}
-                  className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
-                >
-                  GSTR-2B Reconciliation in Excel
-                </a>
-                , or compare{' '}
-                <a
-                  href="/pricing"
-                  onClick={(e) => handleLinkClick(e, '/pricing')}
-                  className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
-                >
-                  CA Firm Pricing Plans
-                </a>
-                .
+                <strong className="text-[var(--text-main)]">Related {BRAND_NAME} Workflows:</strong>{' '}
+                {getRelatedWorkflowLinks(article.slug).map((link, idx, list) => (
+                  <React.Fragment key={link.href}>
+                    <a
+                      href={link.href}
+                      onClick={(e) => handleLinkClick(e, link.href)}
+                      className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+                    >
+                      {link.label}
+                    </a>
+                    {idx < list.length - 1 ? ' · ' : ''}
+                  </React.Fragment>
+                ))}
               </div>
             </div>
 

@@ -51,6 +51,7 @@ export const TRUSTED_TEST_FILES: ReadonlyArray<string> = [
   'tests/faviconAndSeoIdentity.test.ts',
   'tests/fieldEvidence.test.ts',
   'tests/geminiWorker.test.ts',
+  'tests/gstr2bB2baCdnr.test.ts',
   'tests/indexNowAndSeoAudit.test.ts',
   'tests/invoiceBoundaryDetection.test.ts',
   'tests/lineItemReconciliation.test.ts',

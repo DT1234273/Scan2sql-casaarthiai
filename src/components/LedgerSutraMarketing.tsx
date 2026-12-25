@@ -8,6 +8,12 @@ import {
   parseExtractDocumentErrorBody,
 } from '../demoAuthClient';
 import {
+  SUBSCRIPTION_PLANS,
+  formatInrPrice,
+  isValidSubscriptionPlanId,
+  type SubscriptionPlanId,
+} from '../subscriptionPlans';
+import {
   ScanLine,
   FileSpreadsheet,
   ShieldCheck,
@@ -1084,6 +1090,34 @@ const ALL_EXTRACTED_FIELDS_HI: Array<{
   { name: 'कस्टम्स पोर्ट कोड (Import BOE)', category: 'boe', categoryLabel: 'इम्पोर्ट BOE' },
 ];
 
+const renderLaunchOfferPriceBlock = (planId: string, fallbackPrice: string, isHindi: boolean) => {
+  const spec = isValidSubscriptionPlanId(planId) ? SUBSCRIPTION_PLANS[planId] : null;
+  if (spec && spec.isLaunchOffer) {
+    return (
+      <div className="space-y-1">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+          {isHindi
+            ? 'लॉन्च ऑफ़र · पेमेंट गेटवे जल्द आ रहा है'
+            : 'Launch Offer · Payment Gateway Coming Soon'}
+        </div>
+        <div className="flex flex-wrap items-baseline gap-2 tabular-nums">
+          <span className="font-display text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400">
+            ₹0 / {isHindi ? 'माह' : 'month'}
+          </span>
+          <span className="text-sm text-[var(--text-muted)] line-through">
+            {formatInrPrice(spec.originalPriceInr)} / {isHindi ? 'माह' : 'month'}
+          </span>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-main)] tabular-nums">
+      {fallbackPrice}
+    </div>
+  );
+};
+
 export const LedgerSutraHomepageSections: React.FC<{
   onNavigate: (path: string) => void;
   onOpenWorkspaceTab: (
@@ -1094,7 +1128,20 @@ export const LedgerSutraHomepageSections: React.FC<{
   savedBillsCount: number;
   onSignInRequest?: () => void;
   currentPath?: string;
-}> = ({ onNavigate, onOpenWorkspaceTab, onSignInRequest, currentPath = '/' }) => {
+  activePlanId?: SubscriptionPlanId;
+  isSignedIn?: boolean;
+  activatingPlanId?: SubscriptionPlanId | null;
+  onSelectSubscriptionPlan?: (planId: SubscriptionPlanId) => void;
+}> = ({
+  onNavigate,
+  onOpenWorkspaceTab,
+  onSignInRequest,
+  currentPath = '/',
+  activePlanId = 'starter',
+  isSignedIn = false,
+  activatingPlanId = null,
+  onSelectSubscriptionPlan,
+}) => {
   const cleanSectionPath = normalizePathname(currentPath);
   const isHindi = cleanSectionPath === '/hi' || cleanSectionPath.startsWith('/hi/');
 
@@ -2554,50 +2601,84 @@ export const LedgerSutraHomepageSections: React.FC<{
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {(isHindi ? PRACTICE_PRICING_PLANS_HI : PRACTICE_PRICING_PLANS).map((plan) => (
-            <div
-              key={plan.id}
-              className={`p-6 rounded-xl border flex flex-col justify-between space-y-5 ${
-                plan.highlighted
-                  ? 'border-indigo-500 bg-indigo-500/5'
-                  : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
-              }`}
-            >
-              <div className="space-y-2.5">
-                <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                  {plan.tier}
-                </div>
-                <div className="font-display text-2xl font-bold text-[var(--text-main)] tabular-nums">
-                  {plan.price}
-                </div>
-                <p className="text-xs text-[var(--text-muted)]">{plan.subtitle}</p>
-                <ul className="space-y-2 pt-3 border-t border-[var(--border-color)] text-xs text-[var(--text-main)]">
-                  {plan.features.map((f) => (
-                    <li key={f} className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                      <span>{f}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <a
-                href="/contact"
-                onClick={(e) => {
-                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                    e.preventDefault();
-                    onNavigate('/contact');
-                  }
-                }}
-                className={`w-full py-2.5 rounded-xl text-xs font-semibold text-center transition-colors cursor-pointer block ${
-                  plan.highlighted
-                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
-                    : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-color)]'
+          {(isHindi ? PRACTICE_PRICING_PLANS_HI : PRACTICE_PRICING_PLANS).map((plan) => {
+            const pid: SubscriptionPlanId = isValidSubscriptionPlanId(plan.id) ? plan.id : 'starter';
+            const spec = SUBSCRIPTION_PLANS[pid];
+            const isActive = isSignedIn && activePlanId === pid;
+            const isBusy = activatingPlanId === pid;
+            const ctaText = isActive
+              ? isHindi
+                ? 'सक्रिय प्लान (Active)'
+                : 'Current Active Plan'
+              : isBusy
+              ? isHindi
+                ? 'सक्रिय हो रहा है...'
+                : 'Saving Plan...'
+              : !isSignedIn
+              ? spec.isLaunchOffer
+                ? isHindi
+                  ? 'लॉगिन करें और ₹0 ऑफ़र सक्रिय करें'
+                  : 'Sign In & Claim ₹0 Offer'
+                : isHindi
+                ? 'लॉगिन करके मुफ़्त शुरू करें'
+                : 'Sign In & Activate Free'
+              : spec.isLaunchOffer
+              ? isHindi
+                ? `${spec.name} ₹0 ऑफ़र सक्रिय करें`
+                : `Activate ${spec.name} (₹0 Offer)`
+              : isHindi
+              ? 'Starter (₹0) चुनें'
+              : 'Switch to Starter (₹0)';
+
+            return (
+              <div
+                key={plan.id}
+                className={`p-6 rounded-xl border flex flex-col justify-between space-y-5 ${
+                  isActive
+                    ? 'border-emerald-500 bg-emerald-500/5'
+                    : plan.highlighted
+                    ? 'border-indigo-500 bg-indigo-500/5'
+                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
                 }`}
               >
-                {isHindi ? 'CA-फर्म पायलट ऑफ़र का अनुरोध करें' : 'Request CA-Firm Pilot Offer'}
-              </a>
-            </div>
-          ))}
+                <div className="space-y-2.5">
+                  <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                    {plan.tier}
+                  </div>
+                  {renderLaunchOfferPriceBlock(plan.id, plan.price, isHindi)}
+                  <p className="text-xs text-[var(--text-muted)]">{plan.subtitle}</p>
+                  <ul className="space-y-2 pt-3 border-t border-[var(--border-color)] text-xs text-[var(--text-main)]">
+                    {plan.features.map((f) => (
+                      <li key={f} className="flex items-start gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                        <span>{f}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  disabled={isActive || isBusy}
+                  onClick={() => {
+                    if (onSelectSubscriptionPlan) {
+                      onSelectSubscriptionPlan(pid);
+                    } else {
+                      onNavigate('/pricing');
+                    }
+                  }}
+                  className={`w-full py-2.5 rounded-xl text-xs font-semibold text-center transition-colors cursor-pointer block disabled:cursor-default ${
+                    isActive
+                      ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                      : plan.highlighted
+                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                      : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-color)]'
+                  }`}
+                >
+                  {ctaText}
+                </button>
+              </div>
+            );
+          })}
         </div>
       </section>
 
@@ -2692,7 +2773,19 @@ export const LedgerSutraRouteView: React.FC<{
     mode?: 'normal_user' | 'ca_mode'
   ) => void;
   savedBillsCount: number;
-}> = ({ currentPath, onNavigate, onOpenWorkspaceTab }) => {
+  activePlanId?: SubscriptionPlanId;
+  isSignedIn?: boolean;
+  activatingPlanId?: SubscriptionPlanId | null;
+  onSelectSubscriptionPlan?: (planId: SubscriptionPlanId) => void;
+}> = ({
+  currentPath,
+  onNavigate,
+  onOpenWorkspaceTab,
+  activePlanId = 'starter',
+  isSignedIn = false,
+  activatingPlanId = null,
+  onSelectSubscriptionPlan,
+}) => {
   const cleanPath = normalizePathname(currentPath);
   const routeAudit = resolveRouteAudit(currentPath);
   const [contactSubmitted, setContactSubmitted] = useState(false);
@@ -2913,55 +3006,78 @@ export const LedgerSutraRouteView: React.FC<{
         </div>
 
         {cleanPath === '/hi/pricing' && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2">
-            {PRACTICE_PRICING_PLANS.map((plan) => (
-              <div
-                key={plan.id}
-                className={`p-6 rounded-xl border flex flex-col justify-between space-y-5 ${
-                  plan.highlighted
-                    ? 'border-indigo-500 bg-indigo-500/5'
-                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
-                }`}
-              >
-                <div className="space-y-2.5">
-                  <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                    {plan.tier}
+          <div className="space-y-4 pt-2">
+            <div className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs text-[var(--text-main)] leading-relaxed">
+              <strong>लॉन्च ऑफ़र (पेमेंट गेटवे जल्द आ रहा है):</strong> अभी ₹1,499 वाला{' '}
+              <b>CA Practice Pro</b> और ₹3,999 वाला <b>Firm / Enterprise</b> प्लान अस्थायी रूप से{' '}
+              <b>₹0</b> में उपलब्ध है। प्लान चुनने से पहले Google से लॉगिन आवश्यक है ताकि सब्सक्रिप्शन आपके यूज़र ID पर सुरक्षित सेव हो सके।
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {PRACTICE_PRICING_PLANS_HI.map((plan) => {
+                const pid: SubscriptionPlanId = isValidSubscriptionPlanId(plan.id) ? plan.id : 'starter';
+                const spec = SUBSCRIPTION_PLANS[pid];
+                const isActive = isSignedIn && activePlanId === pid;
+                const isBusy = activatingPlanId === pid;
+                return (
+                  <div
+                    key={plan.id}
+                    className={`p-6 rounded-xl border flex flex-col justify-between space-y-5 ${
+                      isActive
+                        ? 'border-emerald-500 bg-emerald-500/5'
+                        : plan.highlighted
+                        ? 'border-indigo-500 bg-indigo-500/5'
+                        : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                        {plan.tier}
+                      </div>
+                      {renderLaunchOfferPriceBlock(plan.id, plan.price, true)}
+                      <p className="text-xs text-[var(--text-muted)]">{plan.audience}</p>
+                      <ul className="space-y-2 pt-3 border-t border-[var(--border-color)] text-xs text-[var(--text-main)]">
+                        {plan.features.map((f) => (
+                          <li key={f} className="flex items-start gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                            <span>{f}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isActive || isBusy}
+                      onClick={() => {
+                        if (onSelectSubscriptionPlan) {
+                          onSelectSubscriptionPlan(pid);
+                        } else {
+                          onOpenWorkspaceTab('scanner', 'ca_mode');
+                        }
+                      }}
+                      className={`w-full py-2.5 rounded-xl text-xs font-semibold text-center transition-colors cursor-pointer block disabled:cursor-default ${
+                        isActive
+                          ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                          : plan.highlighted
+                          ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                          : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-color)]'
+                      }`}
+                    >
+                      {isActive
+                        ? 'सक्रिय प्लान (Active)'
+                        : isBusy
+                        ? 'सक्रिय हो रहा है...'
+                        : !isSignedIn
+                        ? spec.isLaunchOffer
+                          ? 'लॉगिन करें और ₹0 ऑफ़र सक्रिय करें'
+                          : 'लॉगिन करके मुफ़्त शुरू करें'
+                        : spec.isLaunchOffer
+                        ? `${spec.name} ₹0 ऑफ़र सक्रिय करें`
+                        : 'Starter (₹0) चुनें'}
+                    </button>
                   </div>
-                  <div className="font-display text-2xl font-bold text-[var(--text-main)] tabular-nums">
-                    {plan.price}
-                  </div>
-                  <p className="text-xs text-[var(--text-muted)]">{plan.audience}</p>
-                  <ul className="space-y-2 pt-3 border-t border-[var(--border-color)] text-xs text-[var(--text-main)]">
-                    {plan.features.map((f) => (
-                      <li key={f} className="flex items-start gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                        <span>{f}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-                <a
-                  href={plan.ctaHref}
-                  onClick={(e) => {
-                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                      e.preventDefault();
-                      if (plan.ctaHref === '/app') {
-                        onOpenWorkspaceTab('scanner', 'ca_mode');
-                      } else {
-                        onNavigate(plan.ctaHref);
-                      }
-                    }
-                  }}
-                  className={`w-full py-2.5 rounded-xl text-xs font-semibold text-center transition-colors cursor-pointer block ${
-                    plan.highlighted
-                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
-                      : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-color)]'
-                  }`}
-                >
-                  {plan.ctaLabel}
-                </a>
-              </div>
-            ))}
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -4383,55 +4499,82 @@ export const LedgerSutraRouteView: React.FC<{
           </a>
         </div>
 
+        <div className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs text-[var(--text-main)] leading-relaxed flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span>
+            <strong>Launch Offer (Payment Gateway Coming Soon):</strong> Both <b>CA Practice Pro</b> (reg. ₹1,499/mo) and <b>Firm / Enterprise</b> (reg. ₹3,999/mo) are temporarily available at <b>₹0/mo</b>. Sign in with Google first so your subscription saves securely to your user ID.
+          </span>
+          <span className="font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+            {isSignedIn
+              ? `Active Plan: ${SUBSCRIPTION_PLANS[activePlanId].name}`
+              : 'Login Required to Subscribe'}
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {PRACTICE_PRICING_PLANS.map((plan) => (
-            <div
-              key={plan.id}
-              className={`p-6 rounded-xl border flex flex-col justify-between space-y-5 ${
-                plan.highlighted
-                  ? 'border-indigo-500 bg-indigo-500/5'
-                  : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
-              }`}
-            >
-              <div className="space-y-2.5">
-                <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                  {plan.tier}
-                </div>
-                <div className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-main)] tabular-nums">
-                  {plan.price}
-                </div>
-                <p className="text-xs text-[var(--text-muted)] leading-relaxed">{plan.audience}</p>
-                <ul className="space-y-2.5 pt-3 border-t border-[var(--border-color)] text-xs text-[var(--text-main)]">
-                  {plan.features.map((f) => (
-                    <li key={f} className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                      <span>{f}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <a
-                href={plan.ctaHref}
-                onClick={(e) => {
-                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                    e.preventDefault();
-                    if (plan.ctaHref === '/app') {
-                      onOpenWorkspaceTab('scanner', 'ca_mode');
-                    } else {
-                      onNavigate(plan.ctaHref);
-                    }
-                  }
-                }}
-                className={`w-full py-2.5 rounded-xl text-xs font-semibold text-center transition-colors cursor-pointer block ${
-                  plan.highlighted
-                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
-                    : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-color)]'
+          {PRACTICE_PRICING_PLANS.map((plan) => {
+            const pid: SubscriptionPlanId = isValidSubscriptionPlanId(plan.id) ? plan.id : 'starter';
+            const spec = SUBSCRIPTION_PLANS[pid];
+            const isActive = isSignedIn && activePlanId === pid;
+            const isBusy = activatingPlanId === pid;
+            return (
+              <div
+                key={plan.id}
+                className={`p-6 rounded-xl border flex flex-col justify-between space-y-5 ${
+                  isActive
+                    ? 'border-emerald-500 bg-emerald-500/5'
+                    : plan.highlighted
+                    ? 'border-indigo-500 bg-indigo-500/5'
+                    : 'border-[var(--border-color)] bg-[var(--bg-subtle)]'
                 }`}
               >
-                {plan.ctaLabel}
-              </a>
-            </div>
-          ))}
+                <div className="space-y-2.5">
+                  <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                    {plan.tier}
+                  </div>
+                  {renderLaunchOfferPriceBlock(plan.id, plan.price, false)}
+                  <p className="text-xs text-[var(--text-muted)] leading-relaxed">{plan.audience}</p>
+                  <ul className="space-y-2.5 pt-3 border-t border-[var(--border-color)] text-xs text-[var(--text-main)]">
+                    {plan.features.map((f) => (
+                      <li key={f} className="flex items-start gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                        <span>{f}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  disabled={isActive || isBusy}
+                  onClick={() => {
+                    if (onSelectSubscriptionPlan) {
+                      onSelectSubscriptionPlan(pid);
+                    } else {
+                      onOpenWorkspaceTab('scanner', 'ca_mode');
+                    }
+                  }}
+                  className={`w-full py-2.5 rounded-xl text-xs font-semibold text-center transition-colors cursor-pointer block disabled:cursor-default ${
+                    isActive
+                      ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                      : plan.highlighted
+                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                      : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-color)]'
+                  }`}
+                >
+                  {isActive
+                    ? 'Current Active Plan'
+                    : isBusy
+                    ? 'Saving Plan...'
+                    : !isSignedIn
+                    ? spec.isLaunchOffer
+                      ? 'Sign In & Claim ₹0 Offer'
+                      : 'Sign In & Activate Free'
+                    : spec.isLaunchOffer
+                    ? `Activate ${spec.name} (₹0 Offer)`
+                    : 'Switch to Starter (₹0)'}
+                </button>
+              </div>
+            );
+          })}
         </div>
 
         {/* Plan Comparison & Practice Scope Explanation */}

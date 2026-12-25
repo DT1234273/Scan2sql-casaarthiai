@@ -59,6 +59,7 @@ import {
   LogIn,
   LogOut,
   Cloud,
+  Lock,
 } from 'lucide-react';
 import {
   auth,
@@ -79,9 +80,19 @@ import {
   deleteTeamMemberFromFirestore,
   createAndSaveApiKeyToFirestore,
   revokeApiKeyInFirestore,
+  saveUserSubscriptionToFirestore,
   deleteEntireUserAccountDataFromFirestore,
   type User,
 } from './firebase';
+import {
+  SUBSCRIPTION_PLANS,
+  canCreateAdditionalClient,
+  getEffectivePlanId,
+  hasPlanEntitlement,
+  type SubscriptionPlanId,
+  type UserSubscriptionRecord,
+} from './subscriptionPlans';
+import { PlanGateCard } from './components/PlanGateCard';
 import {
   runCompleteAccountDataDeletion,
   formatAccountDeletionSummary,
@@ -913,6 +924,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
   const [teamMembers, setTeamMembers] = useState<TeamMemberRecord[]>([]);
   const [currentFirmRole, setCurrentFirmRole] = useState<FirmRole>('Owner/CA');
   const [apiKeys, setApiKeys] = useState<UserApiKeyRecord[]>([]);
+  const [userSubscription, setUserSubscription] = useState<UserSubscriptionRecord | null>(null);
+  const [pendingPlanId, setPendingPlanId] = useState<SubscriptionPlanId | null>(null);
+  const [activatingPlanId, setActivatingPlanId] = useState<SubscriptionPlanId | null>(null);
   const [isTallyModalOpen, setIsTallyModalOpen] = useState(false);
   const [reviewQueueFilter, setReviewQueueFilter] = useState<
     'ALL' | 'NEEDS_REVIEW' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED'
@@ -933,6 +947,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
 
   // Google Authentication & Cloud Database Session State
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const activePlanId = useMemo(
+    () => getEffectivePlanId(Boolean(currentUser), userSubscription),
+    [currentUser, userSubscription]
+  );
   const [isAuthReady, setIsAuthReady] = useState<boolean>(false);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [isSignInModalOpen, setIsSignInModalOpen] = useState<boolean>(initialOpenSignIn);
@@ -1043,6 +1061,9 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       },
       onApiKeysUpdate: (keys) => {
         setApiKeys(keys);
+      },
+      onSubscriptionUpdate: (sub) => {
+        setUserSubscription(sub);
       },
     });
 
@@ -1351,6 +1372,33 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       }
       setIsSignInModalOpen(false);
       setSignInAuthNotice(null);
+
+      // If the user clicked a plan before signing in, save that subscription to their new UID immediately.
+      if (pendingPlanId) {
+        const chosenPlan = pendingPlanId;
+        setPendingPlanId(null);
+        setActivatingPlanId(chosenPlan);
+        try {
+          const savedSub = await saveUserSubscriptionToFirestore(user.uid, chosenPlan);
+          if (savedSub) {
+            setUserSubscription(savedSub);
+            const spec = SUBSCRIPTION_PLANS[chosenPlan];
+            showToast(
+              spec.isLaunchOffer
+                ? `${spec.name} activated on your account (₹0 Launch Offer · Reg. ₹${spec.originalPriceInr}/mo)!`
+                : `${spec.name} plan saved to your account.`
+            );
+          }
+        } catch (subErr) {
+          const msg =
+            subErr instanceof Error && subErr.message
+              ? subErr.message
+              : 'Could not save subscription. Please retry from Pricing.';
+          showToast(msg);
+        } finally {
+          setActivatingPlanId(null);
+        }
+      }
     },
     [
       savedBills,
@@ -1360,8 +1408,48 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       tallySettings,
       currentFirmRole,
       activeClientId,
+      pendingPlanId,
       showToast,
     ]
+  );
+
+  // Save selected subscription plan to the signed-in user's Firestore UID (or prompt Google Sign-In first)
+  const handleSelectSubscriptionPlan = useCallback(
+    async (planId: SubscriptionPlanId) => {
+      const spec = SUBSCRIPTION_PLANS[planId];
+      if (!currentUser) {
+        setPendingPlanId(planId);
+        setSignInAuthNotice(
+          spec.isLaunchOffer
+            ? `Please sign in with Google to claim the ${spec.name} (₹0 Launch Offer · Reg. ₹${spec.originalPriceInr}/mo) and save this subscription to your user ID.`
+            : `Please sign in with Google to activate the ${spec.name} plan on your user ID.`
+        );
+        setIsSignInModalOpen(true);
+        return;
+      }
+
+      setActivatingPlanId(planId);
+      try {
+        const saved = await saveUserSubscriptionToFirestore(currentUser.uid, planId);
+        if (saved) {
+          setUserSubscription(saved);
+          showToast(
+            spec.isLaunchOffer
+              ? `${spec.name} activated on your account (₹0 Launch Offer · Reg. ₹${spec.originalPriceInr}/mo)!`
+              : `${spec.name} plan is now active on your account.`
+          );
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Could not save subscription to Firestore. Please retry.';
+        showToast(msg);
+      } finally {
+        setActivatingPlanId(null);
+      }
+    },
+    [currentUser, showToast]
   );
 
   // Authentic Google Account Sign-In via Firebase Authentication
@@ -1422,6 +1510,8 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
       resetActiveScannerDraft();
       setTeamMembers([]);
       setApiKeys([]);
+      setUserSubscription(null);
+      setPendingPlanId(null);
       setTallySettings(DEFAULT_TALLY_SETTINGS);
       showToast('Signed out of your Google account.');
     } catch (err: unknown) {
@@ -4883,7 +4973,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               </div>
               <button
                 type="button"
-                onClick={() => setIsSignInModalOpen(false)}
+                onClick={() => {
+                  setIsSignInModalOpen(false);
+                  setPendingPlanId(null);
+                }}
                 aria-label="Close sign in dialog"
                 className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-card)] cursor-pointer"
               >
@@ -5431,6 +5524,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             onNavigate={navigateTo}
             onOpenWorkspaceTab={handleOpenWorkspaceTab}
             savedBillsCount={savedBills.length}
+            activePlanId={activePlanId}
+            isSignedIn={Boolean(currentUser)}
+            activatingPlanId={activatingPlanId}
+            onSelectSubscriptionPlan={handleSelectSubscriptionPlan}
           />
         )}
 
@@ -5560,6 +5657,19 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                 )}
                 <button
                   type="button"
+                  onClick={() => navigateTo('/pricing')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activePlanId === 'enterprise'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                      : activePlanId === 'pro'
+                      ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-700 dark:text-indigo-300'
+                      : 'bg-[var(--bg-subtle)] border-[var(--border-color)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                  }`}
+                >
+                  {SUBSCRIPTION_PLANS[activePlanId].shortLabel}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsTallyModalOpen(true)}
                   className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
@@ -5658,13 +5768,18 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1"
             >
               {[
-                { id: 'scanner' as const, label: 'Scan & Audit', icon: ScanLine },
-                { id: 'master_sheet' as const, label: `Master Sheet (${savedBills.length})`, icon: FileSpreadsheet },
-                { id: 'gstr2b' as const, label: 'GSTR-2B Match', icon: ShieldCheck },
-                { id: 'clients_team' as const, label: 'Clients & Team', icon: Briefcase },
-                { id: 'accuracy_api' as const, label: 'QA & API Keys', icon: Code2 },
-                { id: 'dashboard' as const, label: 'Analytics', icon: LayoutDashboard },
-                { id: 'history' as const, label: 'Raw Text', icon: Database },
+                { id: 'scanner' as const, label: 'Scan & Audit', icon: ScanLine, locked: false },
+                { id: 'master_sheet' as const, label: `Master Sheet (${savedBills.length})`, icon: FileSpreadsheet, locked: false },
+                {
+                  id: 'gstr2b' as const,
+                  label: 'GSTR-2B Match',
+                  icon: ShieldCheck,
+                  locked: !hasPlanEntitlement(activePlanId, 'gstr2bReconciliation'),
+                },
+                { id: 'clients_team' as const, label: 'Clients & Team', icon: Briefcase, locked: false },
+                { id: 'accuracy_api' as const, label: 'QA & API Keys', icon: Code2, locked: false },
+                { id: 'dashboard' as const, label: 'Analytics', icon: LayoutDashboard, locked: false },
+                { id: 'history' as const, label: 'Raw Text', icon: Database, locked: false },
               ].map((t) => {
                 const Icon = t.icon;
                 const isActive = activeTab === t.id;
@@ -5680,6 +5795,7 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{t.label}</span>
+                    {t.locked && <Lock className="w-3 h-3 opacity-75 shrink-0" />}
                   </button>
                 );
               })}
@@ -8747,11 +8863,24 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
         {/* TAB 5: GSTR-2B RECONCILIATION ENGINE (PART 2)                         */}
         {/* ===================================================================== */}
         {activeTab === 'gstr2b' && (
-          <Gstr2bReconciliationTab
-            bills={savedBills}
-            activeClient={activeClientObj}
-            showToast={showToast}
-          />
+          hasPlanEntitlement(activePlanId, 'gstr2bReconciliation') ? (
+            <Gstr2bReconciliationTab
+              bills={savedBills}
+              activeClient={activeClientObj}
+              showToast={showToast}
+            />
+          ) : (
+            <PlanGateCard
+              featureTitle="GSTR-2B Reconciliation, Vendor Follow-Ups & GSTR-3B Working"
+              featureDescription="Match B2B, B2BA, CDNR & CDNRA portal statements against your Purchase Register, group missing ITC by vendor GSTIN for WhatsApp/Email follow-ups, and export GSTR-3B Table 4 & HSN working papers."
+              requiredPlanId="pro"
+              activePlanId={activePlanId}
+              isSignedIn={Boolean(currentUser)}
+              isActivating={activatingPlanId === 'pro'}
+              onSelectPlan={handleSelectSubscriptionPlan}
+              onViewPricing={() => navigateTo('/pricing')}
+            />
+          )
         )}
 
         {/* ===================================================================== */}
@@ -8769,6 +8898,13 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               );
             }}
             onSaveClient={async (client) => {
+              const isExisting = clients.some((c) => c.id === client.id);
+              if (!isExisting && !canCreateAdditionalClient(activePlanId, clients.length)) {
+                showToast(
+                  `Client limit reached for ${SUBSCRIPTION_PLANS[activePlanId].name}. Activate the ₹0 Launch Offer to add more clients.`
+                );
+                return;
+              }
               setClients((prev) => {
                 const exists = prev.some((c) => c.id === client.id);
                 return exists ? prev.map((c) => (c.id === client.id ? client : c)) : [...prev, client];
@@ -8790,6 +8926,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             currentFirmRole={currentFirmRole}
             onChangeFirmRole={setCurrentFirmRole}
             onSaveTeamMember={async (member) => {
+              if (!hasPlanEntitlement(activePlanId, 'teamRbac')) {
+                showToast('Team Access RBAC requires Firm / Enterprise (₹0 Launch Offer).');
+                return;
+              }
               setTeamMembers((prev) => [...prev.filter((m) => m.id !== member.id), member]);
               if (currentUser) {
                 await saveTeamMemberToFirestore(currentUser.uid, member);
@@ -8802,6 +8942,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
               }
               showToast('Removed team member.');
             }}
+            activePlanId={activePlanId}
+            isSignedIn={Boolean(currentUser)}
+            activatingPlanId={activatingPlanId}
+            onSelectSubscriptionPlan={handleSelectSubscriptionPlan}
+            onViewPricing={() => navigateTo('/pricing')}
             showToast={showToast}
           />
         )}
@@ -8814,9 +8959,17 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             bills={workspaceScopedBills}
             apiKeys={apiKeys}
             isLoggedIn={Boolean(currentUser)}
+            activePlanId={activePlanId}
+            activatingPlanId={activatingPlanId}
+            onSelectSubscriptionPlan={handleSelectSubscriptionPlan}
+            onViewPricing={() => navigateTo('/pricing')}
             onGenerateApiKey={async (label) => {
               if (!currentUser) {
                 showToast('Please sign in with a verified Google account to manage API keys.');
+                return undefined as any;
+              }
+              if (!hasPlanEntitlement(activePlanId, 'apiKeysAccess')) {
+                showToast('Developer API Keys require Firm / Enterprise (₹0 Launch Offer).');
                 return undefined as any;
               }
               try {
@@ -8899,6 +9052,11 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             }
           }}
           onJumpToFixBill={handleJumpToFixBill}
+          activeClientName={activeClientObj.name}
+          activePlanId={activePlanId}
+          isSignedIn={Boolean(currentUser)}
+          activatingPlanId={activatingPlanId}
+          onSelectSubscriptionPlan={handleSelectSubscriptionPlan}
           showToast={showToast}
         />
 
@@ -8911,6 +9069,10 @@ export function App({ initialOpenSignIn = false, initialMountWorkspace = false }
             savedBillsCount={savedBills.length}
             onSignInRequest={() => setIsSignInModalOpen(true)}
             currentPath={currentPath}
+            activePlanId={activePlanId}
+            isSignedIn={Boolean(currentUser)}
+            activatingPlanId={activatingPlanId}
+            onSelectSubscriptionPlan={handleSelectSubscriptionPlan}
           />
         )}
       </main>

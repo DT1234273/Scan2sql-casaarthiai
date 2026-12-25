@@ -1,10 +1,12 @@
 import {
   SITE_DOMAIN,
   BRAND_NAME,
+  BRAND_ALTERNATE_NAMES,
   DEFAULT_OG_IMAGE,
   DEFAULT_OG_IMAGE_ALT,
   DEFAULT_CA_AUTHOR,
   RESOURCE_ARTICLES,
+  getRelatedWorkflowLinks,
   type FaqItem,
   type ResourceArticleSpec,
 } from './blogData';
@@ -12,10 +14,12 @@ import {
 export {
   SITE_DOMAIN,
   BRAND_NAME,
+  BRAND_ALTERNATE_NAMES,
   DEFAULT_OG_IMAGE,
   DEFAULT_OG_IMAGE_ALT,
   DEFAULT_CA_AUTHOR,
   RESOURCE_ARTICLES,
+  getRelatedWorkflowLinks,
   type FaqItem,
   type ResourceArticleSpec,
 };
@@ -368,7 +372,7 @@ export const DEDICATED_SEO_PAGES: Record<string, SeoLandingPageSpec> = {
     h1: 'Convert PDF Invoices to Excel (.XLSX) for GST Accounting',
     subtitle:
       'Stop copy-pasting broken tables from PDFs. Turn digital ERP PDFs, scanned multi-page PDF invoices (up to 10 pages per file), and bill photos into structured, formula-ready 2-sheet Excel (.xlsx) workbooks with 15-digit GSTIN validation and automatic column totals.',
-    metaTitle: 'Invoice PDF to Excel Converter (.XLSX) for GST Bills | CA Saarthi AI',
+    metaTitle: 'Invoice PDF to Excel Converter (.XLSX) | CA Saarthi AI',
     metaDescription:
       'Convert PDF purchase invoices and scanned GST bills into structured Excel (.xlsx) sheets (1 Bill = 1 Row or HSN line items). Up to 10 pages/PDF. Try free.',
     primaryKeywords: [
@@ -845,7 +849,7 @@ export const DEDICATED_SEO_PAGES: Record<string, SeoLandingPageSpec> = {
     h1: 'GSTR-2B Reconciliation in Excel',
     subtitle:
       'Match your scanned purchase register against GST portal GSTR-2B JSON or Excel files in seconds. Identify Eligible ITC, ITC at Risk, Amount Mismatches, and Unbooked 2B bills automatically.',
-    metaTitle: 'GSTR-2B Reconciliation in Excel | CA Saarthi AI',
+    metaTitle: 'GSTR-2B Reconciliation Excel Tool | CA Saarthi AI',
     metaDescription:
       'Match your purchase register against GST portal GSTR-2B JSON or Excel files with 6-status classification and multi-sheet Excel export. Reconcile now.',
     primaryKeywords: [
@@ -1600,6 +1604,7 @@ export function buildJsonLdGraph(rawUrlOrPath: string): Record<string, any> {
       '@type': 'Organization',
       '@id': `${SITE_DOMAIN}/#organization`,
       name: BRAND_NAME,
+      alternateName: [...BRAND_ALTERNATE_NAMES],
       url: SITE_DOMAIN,
       logo: {
         '@type': 'ImageObject',
@@ -3006,7 +3011,9 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         </section>`
           )
           .join('')}
-        <p>Related CA Workflows: <a href="/app">Open Live CA Workspace &amp; 2B Utility</a> · <a href="/gstr-2b-reconciliation-excel">GSTR-2B Reconciliation in Excel</a> · <a href="/pdf-invoice-to-excel">PDF Invoice to Excel Converter</a> · <a href="/gst-invoice-to-tally">GST Invoice to TallyPrime XML Converter</a> · <a href="/invoice-ocr-for-ca">Invoice OCR for CA Firms</a> · <a href="/blog/how-to-find-duplicate-purchase-invoices-before-filing-gst">Find Duplicate Purchase Invoices Before GST</a> · <a href="/pricing">CA Practice Pricing Plans</a> · <a href="/blog">Back to All Blog Articles</a></p>
+        <p>Related ${escapeHtmlAttr(BRAND_NAME)} Workflows: ${getRelatedWorkflowLinks(articleSpec.slug)
+          .map((l) => `<a href="${escapeHtmlAttr(l.href)}">${escapeHtmlAttr(l.label)}</a>`)
+          .join(' · ')} · <a href="/app">Open Live CA Workspace</a> · <a href="/blog">Back to All Blog Articles</a></p>
         ${
           pageFaqs.length > 0
             ? `<section><h2>Frequently Asked Questions</h2>${pageFaqs

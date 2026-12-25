@@ -440,6 +440,81 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserSubscription": {
+      "title": "UserSubscription",
+      "description": "Per-user active plan subscription stored under /users/{userId}/subscriptions/current.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Subscription document ID (strictly 'current')."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated user UID owning this subscription."
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["starter", "pro", "enterprise"],
+          "description": "Subscribed practice tier ID."
+        },
+        "planName": {
+          "type": "string",
+          "description": "Display name of the subscribed plan."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active"],
+          "description": "Current subscription status."
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly"],
+          "description": "Billing cycle cadence."
+        },
+        "originalPriceInr": {
+          "type": "integer",
+          "description": "Standard monthly price in INR (0, 1499, or 3999)."
+        },
+        "offerPriceInr": {
+          "type": "integer",
+          "description": "Launch offer payable price in INR (0 while payment gateway is pending)."
+        },
+        "isLaunchOffer": {
+          "type": "boolean",
+          "description": "Whether the plan was activated via the temporary ₹0 launch offer."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["free_tier", "launch_offer_waived"],
+          "description": "Payment settlement state for the subscription."
+        },
+        "subscribedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the subscription record was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the subscription was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "planId",
+        "planName",
+        "status",
+        "billingCycle",
+        "originalPriceInr",
+        "offerPriceInr",
+        "isLaunchOffer",
+        "paymentStatus",
+        "subscribedAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -478,6 +553,12 @@
         "$ref": "#/entities/UserApiKey"
       },
       "description": "Stores SHA-256 hashed API keys for /api/v1/extract."
+    },
+    "/users/{userId}/subscriptions/{subId}": {
+      "schema": {
+        "$ref": "#/entities/UserSubscription"
+      },
+      "description": "Stores authenticated user's active plan subscription and launch offer details."
     }
   }
 }

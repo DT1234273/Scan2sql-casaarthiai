@@ -25,67 +25,88 @@ export interface IdleScanOverlayHandlers {
   };
 }
 
+export const CLICK_RESTORE_DELAY_MS = 20_000;
+
 /**
- * Hover-driven frosted glass overlay controller:
- * - Cursor enters container -> immediately disappears so underlying content is sharp & clickable.
- * - Cursor leaves container -> immediately returns with side-to-center connect animation (unless busy).
- * - Touch tap (no hover) -> briefly dismisses so mobile users can tap underneath, then returns.
+ * Hover & click-driven frosted glass overlay controller (shared by hero, batch, and single modes):
+ * - Cursor enters container -> immediately hides so underlying content is sharp & clickable.
+ * - Click / tap inside (or dismiss) -> stays hidden while hovered, and after cursor leaves waits
+ *   a full 20 seconds before gently re-appearing with the optical aurora ripple reveal.
+ * - Pure hover (no click) -> smoothly returns when cursor leaves with the optical aurora ripple reveal.
  */
 export function useIdleScanOverlay(
   busy: boolean,
   _restoreDelayMs = 0
 ): IdleScanOverlayHandlers {
   const [hovered, setHovered] = useState(false);
-  const [touchDismissed, setTouchDismissed] = useState(false);
-  const touchTimerRef = useRef<number | null>(null);
+  const [clickSuppressed, setClickSuppressed] = useState(false);
+  const hoveredRef = useRef(false);
+  const clickedInSessionRef = useRef(false);
+  const restoreTimerRef = useRef<number | null>(null);
   const busyRef = useRef(busy);
   busyRef.current = busy;
 
-  const clearTouchTimer = useCallback(() => {
-    if (touchTimerRef.current !== null && typeof window !== 'undefined') {
-      window.clearTimeout(touchTimerRef.current);
-      touchTimerRef.current = null;
+  const clearRestoreTimer = useCallback(() => {
+    if (restoreTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = null;
     }
   }, []);
 
+  const scheduleRestore = useCallback(() => {
+    clearRestoreTimer();
+    if (typeof window === 'undefined') return;
+    restoreTimerRef.current = window.setTimeout(() => {
+      restoreTimerRef.current = null;
+      if (hoveredRef.current) return;
+      clickedInSessionRef.current = false;
+      setClickSuppressed(false);
+    }, CLICK_RESTORE_DELAY_MS);
+  }, [clearRestoreTimer]);
+
   const dismiss = useCallback(() => {
-    // Do not permanently lock hidden on click; mouseleave restores immediately on desktop,
-    // and touch devices gently restore after a brief window.
-    setTouchDismissed(true);
-    clearTouchTimer();
-    if (typeof window !== 'undefined') {
-      touchTimerRef.current = window.setTimeout(() => {
-        touchTimerRef.current = null;
-        setTouchDismissed(false);
-      }, 4500);
+    clickedInSessionRef.current = true;
+    setClickSuppressed(true);
+    clearRestoreTimer();
+    if (!hoveredRef.current) {
+      scheduleRestore();
     }
-  }, [clearTouchTimer]);
+  }, [clearRestoreTimer, scheduleRestore]);
 
   useEffect(() => {
-    return () => clearTouchTimer();
-  }, [clearTouchTimer]);
+    return () => clearRestoreTimer();
+  }, [clearRestoreTimer]);
 
   const onMouseEnter = useCallback(() => {
+    hoveredRef.current = true;
     setHovered(true);
-    clearTouchTimer();
-  }, [clearTouchTimer]);
+    clearRestoreTimer();
+  }, [clearRestoreTimer]);
 
   const onMouseLeave = useCallback(() => {
+    hoveredRef.current = false;
     setHovered(false);
-    // Clear any temporary touch/click suppression so the animation returns instantaneously on leave
-    setTouchDismissed(false);
-    clearTouchTimer();
-  }, [clearTouchTimer]);
+    if (clickedInSessionRef.current) {
+      // Wait a full 20 seconds after clicking & moving cursor away before slowly reconnecting
+      setClickSuppressed(true);
+      scheduleRestore();
+      return;
+    }
+    setClickSuppressed(false);
+    clearRestoreTimer();
+  }, [clearRestoreTimer, scheduleRestore]);
 
   const onPointerDownCapture = useCallback(() => {
-    // Allow direct click-through without locking the overlay permanently hidden
-    if (!hovered && typeof window !== 'undefined') {
-      dismiss();
+    clickedInSessionRef.current = true;
+    setClickSuppressed(true);
+    clearRestoreTimer();
+    if (!hoveredRef.current) {
+      scheduleRestore();
     }
-  }, [hovered, dismiss]);
+  }, [clearRestoreTimer, scheduleRestore]);
 
   return {
-    visible: !busy && !hovered && !touchDismissed,
+    visible: !busy && !hovered && !clickSuppressed,
     dismiss,
     containerProps: {
       onMouseEnter,
@@ -109,7 +130,7 @@ interface DriftParticle {
 
 const MAX_DPR = 2;
 const CYCLE_SECONDS = 6.2;
-const SIDE_CONNECT_SECONDS = 0.85;
+const SIDE_CONNECT_SECONDS = 3.4;
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -123,6 +144,11 @@ function easeOutCubic(t: number): number {
 function easeInOutQuad(t: number): number {
   const c = clamp01(t);
   return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
+}
+
+function easeInOutCubic(t: number): number {
+  const c = clamp01(t);
+  return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
 }
 
 function segment(progress: number, start: number, end: number): number {
@@ -398,7 +424,7 @@ export const CaSaarthiScanOverlay: React.FC<CaSaarthiScanOverlayProps> = ({
     let isPageVisible = !document.hidden;
     let lastTs = 0;
 
-    // On instant return after mouseleave, play smooth side-to-center connection reveal!
+    // On return after hover/click leave, awaken the frosted glass lens with an aurora iris ripple reveal
     let connectTime = reducedMotion || !hasHiddenOnceRef.current ? SIDE_CONNECT_SECONDS : 0;
     let elapsed = reducedMotion
       ? CYCLE_SECONDS * 0.72
@@ -421,12 +447,14 @@ export const CaSaarthiScanOverlay: React.FC<CaSaarthiScanOverlayProps> = ({
       if (dt > 0) {
         if (connectTime < SIDE_CONNECT_SECONDS) {
           connectTime = Math.min(SIDE_CONNECT_SECONDS, connectTime + dt);
+          // Keep inner scan drifting smoothly as the aurora ripple awakens the glass
+          elapsed += dt * 0.35;
+        } else {
+          elapsed += dt;
         }
-        elapsed += dt;
       }
 
       const connectRaw = clamp01(connectTime / SIDE_CONNECT_SECONDS);
-      const connectEase = easeInOutQuad(connectRaw);
       const isConnecting = connectRaw < 1;
 
       const cyclePos = (elapsed % CYCLE_SECONDS) / CYCLE_SECONDS;
@@ -438,43 +466,31 @@ export const CaSaarthiScanOverlay: React.FC<CaSaarthiScanOverlayProps> = ({
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      const halfW = width * 0.5;
-      const wingW = halfW * connectEase;
+      const renderPanelContent = (targetCtx: CanvasRenderingContext2D) => {
+        // Balanced frosted glass backdrop (soft blurred text underneath, clean contrast above)
+        targetCtx.drawImage(backdrop, 0, 0, width, height);
 
-      ctx.save();
-      ctx.scale(dpr, dpr);
-
-      if (isConnecting) {
-        ctx.beginPath();
-        ctx.rect(0, 0, wingW + 1, height);
-        ctx.rect(width - wingW - 1, 0, wingW + 1, height);
-        ctx.clip();
-      }
-
-      // Balanced frosted glass backdrop (soft blurred text underneath, clean contrast above)
-      ctx.drawImage(backdrop, 0, 0, width, height);
-
-      // Subtle floating domain micro-particles
-      for (const p of particles) {
-        if (dt > 0) {
-          p.x = (p.x + p.vx * dt + 1) % 1;
-          p.y = (p.y + p.vy * dt) % 1;
+        // Subtle floating domain micro-particles (positions updated once per frame below)
+        for (const p of particles) {
+          const twinkle = 0.72 + Math.sin(elapsed * 2 + p.phase) * 0.28;
+          targetCtx.globalAlpha = p.alpha * twinkle;
+          targetCtx.fillStyle = p.color;
+          if (p.glyph) {
+            targetCtx.font = `700 ${p.r}px "JetBrains Mono", ui-monospace, monospace`;
+            targetCtx.textAlign = 'center';
+            targetCtx.textBaseline = 'middle';
+            targetCtx.fillText(p.glyph, p.x * width, p.y * height);
+          } else {
+            targetCtx.beginPath();
+            targetCtx.arc(p.x * width, p.y * height, p.r, 0, Math.PI * 2);
+            targetCtx.fill();
+          }
         }
-        const twinkle = 0.72 + Math.sin(elapsed * 2 + p.phase) * 0.28;
-        ctx.globalAlpha = p.alpha * twinkle;
-        ctx.fillStyle = p.color;
-        if (p.glyph) {
-          ctx.font = `700 ${p.r}px "JetBrains Mono", ui-monospace, monospace`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(p.glyph, p.x * width, p.y * height);
-        } else {
-          ctx.beginPath();
-          ctx.arc(p.x * width, p.y * height, p.r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      ctx.globalAlpha = 1;
+        targetCtx.globalAlpha = 1;
+      };
+
+      const drawScene = () => {
+        renderPanelContent(ctx);
 
       const isNarrow = width < 380;
       const padX = Math.max(16, Math.min(34, width * 0.055));
@@ -927,42 +943,231 @@ export const CaSaarthiScanOverlay: React.FC<CaSaarthiScanOverlayProps> = ({
         );
       }
 
-      ctx.restore();
-      ctx.restore(); // end side-to-center clip
+        ctx.restore();
+      };
 
-      if (isConnecting) {
-        const seamFade = Math.sin(connectRaw * Math.PI);
+      // Update particle drift once per frame
+      if (dt > 0) {
+        for (const p of particles) {
+          p.x = (p.x + p.vx * dt + 1) % 1;
+          p.y = (p.y + p.vy * dt) % 1;
+        }
+      }
+
+      if (!isConnecting) {
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        drawScene();
+        ctx.restore();
+      } else {
+        // Signature optical aurora ripple reveal:
+        // 1. Living iris light wave expands organically from center with cyan -> emerald -> indigo rim
+        // 2. Trailing echo ring + softly rotating precision aperture arcs at the heart
+        // 3. Soft corner lock-on pings as the wave kisses each corner
+        // 4. Silky diagonal crystal prism sheen polishing the freshly awakened frosted glass
+        const t = connectRaw;
+        const waveT = segment(t, 0.04, 0.80);
+        const waveEase = easeInOutCubic(waveT);
+        const sceneFade = easeOutCubic(segment(t, 0.06, 0.42));
+        const halfW = width * 0.5;
+        const halfH = height * 0.5;
+        const maxR = Math.hypot(halfW, halfH) * 1.12;
+        const waveR = Math.max(2, maxR * waveEase);
+        const rx = waveR * (1 + (width > height ? 0.14 * (1 - waveEase) : 0));
+        const ry = waveR * (1 + (height > width ? 0.14 * (1 - waveEase) : 0));
+
         ctx.save();
         ctx.scale(dpr, dpr);
 
-        const drawSeam = (sx: number, direction: 1 | -1) => {
-          const glow = ctx.createLinearGradient(sx - direction * 18, 0, sx, 0);
-          glow.addColorStop(0, 'rgba(56, 189, 248, 0)');
-          glow.addColorStop(1, `rgba(125, 211, 252, ${(seamFade * 0.44).toFixed(3)})`);
-          ctx.fillStyle = glow;
-          ctx.fillRect(direction === 1 ? sx - 18 : sx, 0, 18, height);
-
-          ctx.strokeStyle = `rgba(186, 242, 255, ${(seamFade * 0.94).toFixed(3)})`;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(sx, 0);
-          ctx.lineTo(sx, height);
-          ctx.stroke();
-        };
-
-        drawSeam(wingW, 1);
-        drawSeam(width - wingW, -1);
-
-        if (connectRaw > 0.86) {
-          const flash = (1 - Math.abs(connectRaw - 0.93) / 0.07) * 0.42;
-          if (flash > 0.02) {
-            const rg = ctx.createRadialGradient(halfW, height * 0.5, 0, halfW, height * 0.5, height * 0.9);
-            rg.addColorStop(0, `rgba(186, 242, 255, ${flash.toFixed(3)})`);
-            rg.addColorStop(1, 'rgba(186, 242, 255, 0)');
-            ctx.fillStyle = rg;
-            ctx.fillRect(0, 0, width, height);
-          }
+        // Soft ambient breathing glow bed behind the expanding wave (makes dark boxes feel alive immediately)
+        const bedAlpha = Math.sin(clamp01(t / 0.85) * Math.PI) * 0.32;
+        if (bedAlpha > 0.01) {
+          const bedG = ctx.createRadialGradient(halfW, halfH, 0, halfW, halfH, Math.max(24, rx * 1.25));
+          bedG.addColorStop(0, `rgba(56, 189, 248, ${(bedAlpha * 0.85).toFixed(3)})`);
+          bedG.addColorStop(0.5, `rgba(45, 212, 191, ${(bedAlpha * 0.45).toFixed(3)})`);
+          bedG.addColorStop(1, 'rgba(99, 102, 241, 0)');
+          ctx.fillStyle = bedG;
+          ctx.fillRect(0, 0, width, height);
         }
+
+        // Clip to the expanding smooth elliptical iris wave to reveal the frosted glass scene
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(halfW, halfH, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
+        ctx.clip();
+
+        // Gentle optical zoom settle (1.035 -> 1.0) so the glass lens feels like it focuses crisp
+        const lensScale = 1.035 - 0.035 * easeOutCubic(waveT);
+        ctx.save();
+        ctx.globalAlpha = sceneFade;
+        ctx.translate(halfW, halfH);
+        ctx.scale(lensScale, lensScale);
+        ctx.translate(-halfW, -halfH);
+        drawScene();
+        ctx.restore();
+
+        // Subtle iridescent soft aura band trailing just inside the wave front
+        const innerBandAlpha = Math.sin(waveT * Math.PI) * 0.34;
+        if (innerBandAlpha > 0.015 && rx > 16) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const trailR = Math.max(1, rx);
+          const auraG = ctx.createRadialGradient(halfW, halfH, Math.max(0, trailR * 0.56), halfW, halfH, trailR);
+          auraG.addColorStop(0, 'rgba(56, 189, 248, 0)');
+          auraG.addColorStop(0.62, `rgba(99, 102, 241, ${(innerBandAlpha * 0.38).toFixed(3)})`);
+          auraG.addColorStop(0.84, `rgba(45, 212, 191, ${(innerBandAlpha * 0.62).toFixed(3)})`);
+          auraG.addColorStop(0.96, `rgba(186, 242, 255, ${(innerBandAlpha * 0.95).toFixed(3)})`);
+          auraG.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          ctx.fillStyle = auraG;
+          ctx.translate(halfW, halfH);
+          ctx.scale(1, ry / Math.max(1, rx));
+          ctx.translate(-halfW, -halfH);
+          ctx.beginPath();
+          ctx.arc(halfW, halfH, trailR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Silky diagonal crystal prism sheen sweeping across after the iris opens
+        const sheenT = segment(t, 0.54, 0.98);
+        if (sheenT > 0 && sheenT < 1) {
+          const sheenAlpha = Math.sin(sheenT * Math.PI) * 0.34;
+          const sheenEase = easeInOutQuad(sheenT);
+          const sx = -width * 0.35 + sheenEase * width * 1.7;
+          const bandW = Math.max(60, width * 0.22);
+          const sg = ctx.createLinearGradient(sx - bandW, 0, sx + bandW, height * 0.45);
+          sg.addColorStop(0, 'rgba(56, 189, 248, 0)');
+          sg.addColorStop(0.32, `rgba(125, 211, 252, ${(sheenAlpha * 0.45).toFixed(3)})`);
+          sg.addColorStop(0.5, `rgba(255, 255, 255, ${(sheenAlpha * 0.95).toFixed(3)})`);
+          sg.addColorStop(0.68, `rgba(94, 234, 212, ${(sheenAlpha * 0.48).toFixed(3)})`);
+          sg.addColorStop(1, 'rgba(99, 102, 241, 0)');
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.fillStyle = sg;
+          ctx.fillRect(0, 0, width, height);
+          ctx.restore();
+        }
+
+        ctx.restore(); // end elliptical clip
+
+        // Secondary delicate echo ripple ring trailing ahead/around the primary rim
+        const echoT = segment(t, 0.0, 0.68);
+        const echoAlpha = Math.sin(echoT * Math.PI) * 0.42;
+        if (echoAlpha > 0.015) {
+          const echoScale = 0.22 + 0.98 * easeOutCubic(echoT);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = `rgba(94, 234, 212, ${echoAlpha.toFixed(3)})`;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.ellipse(halfW, halfH, Math.max(4, maxR * 0.72 * echoScale), Math.max(4, maxR * 0.66 * echoScale), 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Primary luminous prism wave ring tracing the reveal front
+        const ringAlpha = Math.sin(waveT * Math.PI) * 0.92;
+        if (ringAlpha > 0.02) {
+          const ringGrad = ctx.createLinearGradient(halfW - rx, halfH - ry, halfW + rx, halfH + ry);
+          ringGrad.addColorStop(0, `rgba(56, 189, 248, ${ringAlpha.toFixed(3)})`);
+          ringGrad.addColorStop(0.35, `rgba(224, 248, 255, ${(ringAlpha * 0.98).toFixed(3)})`);
+          ringGrad.addColorStop(0.7, `rgba(45, 212, 191, ${ringAlpha.toFixed(3)})`);
+          ringGrad.addColorStop(1, `rgba(129, 140, 248, ${(ringAlpha * 0.9).toFixed(3)})`);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = ringGrad;
+          ctx.lineWidth = 1.8 + Math.sin(waveT * Math.PI) * 1.4;
+          ctx.beginPath();
+          ctx.ellipse(halfW, halfH, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Subtle orbiting stardust sparks riding along the luminous wave front
+        const sparkAlpha = Math.sin(waveT * Math.PI) * 0.9;
+        if (sparkAlpha > 0.04) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const sparkCount = 12;
+          for (let i = 0; i < sparkCount; i++) {
+            const angle = (i / sparkCount) * Math.PI * 2 + t * 1.65;
+            const sx = halfW + Math.cos(angle) * rx;
+            const sy = halfH + Math.sin(angle) * ry;
+            if (sx < -6 || sx > width + 6 || sy < -6 || sy > height + 6) continue;
+            const dotR = i % 3 === 0 ? 2.4 : 1.5;
+            ctx.fillStyle =
+              i % 3 === 0
+                ? `rgba(224, 248, 255, ${sparkAlpha.toFixed(3)})`
+                : i % 3 === 1
+                ? `rgba(45, 212, 191, ${(sparkAlpha * 0.85).toFixed(3)})`
+                : `rgba(129, 140, 248, ${(sparkAlpha * 0.8).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(sx, sy, dotR, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // Precision rotating optical focus reticle at the center (ignites & gracefully dissolves)
+        const reticleT = segment(t, 0.0, 0.56);
+        const reticleAlpha = Math.sin(reticleT * Math.PI) * 0.88;
+        if (reticleAlpha > 0.02) {
+          const baseR = Math.min(26, Math.max(14, Math.min(width, height) * 0.24));
+          const retR = baseR * (0.65 + 0.85 * easeOutCubic(reticleT));
+          const rot = reticleT * Math.PI * 1.25;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.translate(halfW, halfH);
+          ctx.rotate(rot);
+          ctx.lineWidth = 1.6;
+          ctx.lineCap = 'round';
+          for (let i = 0; i < 4; i++) {
+            const a0 = i * (Math.PI * 0.5) + 0.16;
+            const a1 = a0 + 0.82;
+            ctx.strokeStyle =
+              i % 2 === 0
+                ? `rgba(125, 211, 252, ${reticleAlpha.toFixed(3)})`
+                : `rgba(94, 234, 212, ${(reticleAlpha * 0.9).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(0, 0, retR, a0, a1);
+            ctx.stroke();
+          }
+          // Tiny luminous focal core dot
+          const coreG = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.max(6, retR * 0.55));
+          coreG.addColorStop(0, `rgba(240, 251, 255, ${(reticleAlpha * 0.95).toFixed(3)})`);
+          coreG.addColorStop(0.35, `rgba(56, 189, 248, ${(reticleAlpha * 0.45).toFixed(3)})`);
+          coreG.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = coreG;
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(6, retR * 0.55), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Delicate viewfinder corner lock-on pings as the wave touches all 4 corners
+        const pingT = segment(t, 0.52, 0.86);
+        const pingAlpha = Math.sin(pingT * Math.PI) * 0.78;
+        if (pingAlpha > 0.02) {
+          const pad = 7;
+          const corners = [
+            [pad, pad],
+            [width - pad, pad],
+            [pad, height - pad],
+            [width - pad, height - pad],
+          ];
+          const pR = 2 + easeOutCubic(pingT) * 10;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = `rgba(125, 211, 252, ${pingAlpha.toFixed(3)})`;
+          ctx.lineWidth = 1.2;
+          for (const [cx, cy] of corners) {
+            ctx.beginPath();
+            ctx.arc(cx, cy, pR, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
         ctx.restore();
       }
     };
@@ -1043,8 +1248,10 @@ export const CaSaarthiScanOverlay: React.FC<CaSaarthiScanOverlayProps> = ({
         e.preventDefault();
         onDismiss();
       }}
-      className={`absolute inset-0 z-20 ${roundedClassName} overflow-hidden select-none backdrop-blur-[3.5px] border border-cyan-300/45 shadow-[inset_0_0_22px_rgba(125,211,252,0.18)] transition-opacity duration-200 ease-out ${
-        shown ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+      className={`absolute inset-0 z-20 ${roundedClassName} overflow-hidden select-none border transition-[opacity,backdrop-filter,border-color,box-shadow] ${
+        shown
+          ? 'opacity-100 pointer-events-auto backdrop-blur-[3.5px] border-cyan-300/45 shadow-[inset_0_0_22px_rgba(125,211,252,0.18)] duration-1000 ease-out'
+          : 'opacity-0 pointer-events-none backdrop-blur-none border-cyan-300/0 shadow-none duration-200 ease-out'
       }`}
     >
       <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />

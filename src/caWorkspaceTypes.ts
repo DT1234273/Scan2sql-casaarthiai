@@ -129,6 +129,22 @@ export interface UserApiKeyRecord {
   status?: 'active' | 'revoked';
 }
 
+export type Gstr2bSection = 'B2B' | 'B2BA' | 'CDNR' | 'CDNRA';
+export type Gstr2bNoteType = 'C' | 'D';
+
+export interface Gstr2bSectionSummary {
+  count: number;
+  portalTaxable: number;
+  portalTax: number;
+  netPortalTax: number;
+  booksTax: number;
+  netBooksTax: number;
+  matched: number;
+  mismatch: number;
+  missingIn2b: number;
+  missingInBooks: number;
+}
+
 export type ReconciliationStatus =
   | 'MATCHED'
   | 'AMOUNT_MISMATCH'
@@ -139,6 +155,10 @@ export type ReconciliationStatus =
 
 export interface Gstr2bPortalInvoice {
   id: string;
+  section?: Gstr2bSection;
+  noteType?: Gstr2bNoteType;
+  originalInvoiceNumber?: string;
+  originalInvoiceDate?: string;
   supplierGstin: string;
   tradeName: string;
   invoiceNumber: string;
@@ -159,6 +179,13 @@ export interface Gstr2bPortalInvoice {
 
 export interface ReconciliationRow {
   id: string;
+  section?: Gstr2bSection;
+  noteType?: Gstr2bNoteType;
+  originalRefNo?: string;
+  originalRefDate?: string;
+  matchedViaOriginalNo?: boolean;
+  netTaxImpactBooks?: number;
+  netTaxImpact2b?: number;
   status: ReconciliationStatus;
   manualOverrideStatus?: ReconciliationStatus;
   bookBillId: string | null;
@@ -195,8 +222,89 @@ export interface ReconciliationSummary {
   amountsByStatus: Record<ReconciliationStatus, number>;
   totalItcBooks: number;
   totalItc2b: number;
+  creditNoteItcBooks: number;
+  creditNoteItc2b: number;
+  debitNoteItcBooks: number;
+  debitNoteItc2b: number;
+  netItcBooks: number;
+  netItc2b: number;
   eligibleItc2b: number;
+  netEligibleItc2b: number;
   itcAtRisk: number;
+  sectionBreakdown: Record<Gstr2bSection, Gstr2bSectionSummary>;
+}
+
+export interface VendorFollowUpSummary {
+  vendorKey: string;
+  supplierGstin: string;
+  supplierName: string;
+  totalIssues: number;
+  missingIn2bCount: number;
+  amountMismatchCount: number;
+  dateMismatchCount: number;
+  invoiceNoMismatchCount: number;
+  unbookedCreditNoteCount: number;
+  itcAtRisk: number;
+  rows: ReconciliationRow[];
+}
+
+export interface TaxHeadTotals {
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  total: number;
+}
+
+export type Gstr3bTable4Code =
+  | '4(A)(1)'
+  | '4(A)(3)'
+  | '4(A)(5)'
+  | '4(B)(2)'
+  | '4(C)'
+  | '4(D)(2)';
+
+export interface Gstr3bTable4Row {
+  code: Gstr3bTable4Code;
+  label: string;
+  description: string;
+  tax: TaxHeadTotals;
+  docCount: number;
+  isSummary?: boolean;
+  isDeduction?: boolean;
+}
+
+export interface Gstr3bTable4Working {
+  rows: Gstr3bTable4Row[];
+  importOfGoods: TaxHeadTotals;
+  reverseChargeInward: TaxHeadTotals;
+  eligibleAllOther: TaxHeadTotals;
+  reversalsCreditNotes: TaxHeadTotals;
+  netItcAvailable: TaxHeadTotals;
+  ineligibleItc: TaxHeadTotals;
+  pendingBooksNotIn2b: TaxHeadTotals;
+  pendingBooksCount: number;
+  unbookedPortalItc: TaxHeadTotals;
+  unbookedPortalCount: number;
+  booksNetItc: TaxHeadTotals;
+  varianceVsBooks: TaxHeadTotals;
+}
+
+export interface HsnSummaryRow {
+  hsnCode: string;
+  description: string;
+  uqc: string;
+  gstRate: number;
+  totalQty: number;
+  taxableValue: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  totalTax: number;
+  invoiceValue: number;
+  docCount: number;
+  noteAdjusted: boolean;
 }
 
 export type RawOcrSnapshotSource = 'cloud_ocr' | 'local_fallback';
