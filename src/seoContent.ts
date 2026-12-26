@@ -2405,7 +2405,7 @@ export const HOW_IT_WORKS_SECTIONS: Array<{
   },
   {
     step: 'Step 02',
-    title: 'Upload Single or Batch Invoices (PDF, JPG, PNG, QR)',
+    title: 'Upload Single or Batch Invoices (PDF, JPG, JPEG, PNG, WEBP, QR)',
     description:
       'Drop PDFs (up to 10 pages/PDF; 11+ page PDFs rejected without truncation) or JPG/JPEG/PNG/WEBP photos up to 20 MB per file into the Workspace Scanner or sequential Batch Queue. Stage limits: embedded PDF text extraction, 1.0x preview rendering, sequential 2.0x High-DPI rendering (1 active canvas at a time on scanned pages), local Tesseract (eng+hin) fallback, and Deep Re-Scan each cover up to 10 pages/PDF; Workspace UI forwards 1 rendered page image per /api/extract-document request (25s timeout, 1 transient retry). Guest cloud demo enforces 4 MB payload, 1 image/request, 2 req/min, 3 cloud scans/day, and 2 concurrent/instance before automatic local Tesseract fallback (homepage widget runs local fallback on images only); Signed-in workspace allows 15 MB/request (endpoint accepts up to 10 images; UI sends 1/call), 30 req/min/account, and 3 concurrent/instance.',
     reviewNote: 'Monitor per-file progress bars in the batch queue; low-confidence or math-variance bills are automatically flagged as "Needs Review".',
