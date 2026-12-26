@@ -162,40 +162,40 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden my-4 sm:my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-slate-950/75 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto">
+      <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden my-4 sm:my-8">
         {/* Header */}
-        <div className="flex items-start sm:items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-800/80 border-b border-slate-700">
+        <div className="flex items-start sm:items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-300 dark:border-slate-700">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 shrink-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-300 dark:border-indigo-500/40 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
               <FileCode2 className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-lg font-bold text-white leading-snug">
+              <h2 className="text-sm sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
                 TallyPrime XML, Zoho Books &amp; Busy Export Center
               </h2>
-              <p className="text-[11px] sm:text-xs text-slate-400 truncate">
-                Client: <span className="text-indigo-300 font-semibold">{activeClientName}</span> • Pre-export GST &amp; voucher validation
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 truncate">
+                Client: <span className="text-indigo-700 dark:text-indigo-300 font-semibold">{activeClientName}</span> • Pre-export GST &amp; voucher validation
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700/60 shrink-0"
+            className="p-2 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-700/60 shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between px-4 sm:px-6 py-3 bg-slate-900 border-b border-slate-800 gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between px-4 sm:px-6 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 gap-2.5">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             <button
               onClick={() => setActiveTab('validate')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                 activeTab === 'validate'
                   ? 'bg-indigo-600 text-white'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
               1. Pre-Export Validation ({candidateBills.length})
@@ -205,7 +205,7 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
                 activeTab === 'settings'
                   ? 'bg-indigo-600 text-white'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
               <Settings className="w-3.5 h-3.5" />
@@ -216,19 +216,19 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                 activeTab === 'mappings'
                   ? 'bg-indigo-600 text-white'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
               3. Zoho &amp; Busy Mappings
             </button>
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={approvedOnly}
               onChange={(e) => setApprovedOnly(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-800 text-indigo-600 focus:ring-indigo-500"
+              className="rounded border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-indigo-600 focus:ring-indigo-500"
             />
             <span>Include only Approved bills</span>
           </label>
@@ -240,32 +240,32 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
             <>
               {/* Summary Strip */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-                <div className="p-3.5 sm:p-4 rounded-xl bg-slate-800/70 border border-slate-700">
-                  <div className="text-xs text-slate-400">Total Selected Bills</div>
-                  <div className="text-xl sm:text-2xl font-bold text-white mt-1">{candidateBills.length}</div>
-                  <div className="text-[11px] text-slate-400 mt-1 truncate">
-                    Company: <span className="text-slate-200">{localSettings.companyName}</span>
+                <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-700">
+                  <div className="text-xs text-slate-600 dark:text-slate-400">Total Selected Bills</div>
+                  <div className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1">{candidateBills.length}</div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
+                    Company: <span className="text-slate-800 dark:text-slate-200">{localSettings.companyName}</span>
                   </div>
                 </div>
-                <div className="p-3.5 sm:p-4 rounded-xl bg-emerald-950/30 border border-emerald-700/40">
-                  <div className="text-xs text-emerald-300 flex items-center gap-1.5">
+                <div className="p-3.5 sm:p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-700/40">
+                  <div className="text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" /> Ready for Tally Import
                   </div>
-                  <div className="text-xl sm:text-2xl font-bold text-emerald-400 mt-1">
+                  <div className="text-xl sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1">
                     {validation.validBills.length}
                   </div>
-                  <div className="text-[11px] text-emerald-300/80 mt-1">
+                  <div className="text-[11px] text-emerald-700/90 dark:text-emerald-300/80 mt-1">
                     Passed invoice no, date, GSTIN &amp; tax checks
                   </div>
                 </div>
-                <div className="p-3.5 sm:p-4 rounded-xl bg-amber-950/30 border border-amber-700/40">
-                  <div className="text-xs text-amber-300 flex items-center gap-1.5">
+                <div className="p-3.5 sm:p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700/40">
+                  <div className="text-xs text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4" /> Blocked Bills Requiring Attention
                   </div>
-                  <div className="text-xl sm:text-2xl font-bold text-amber-400 mt-1">
+                  <div className="text-xl sm:text-2xl font-bold text-amber-700 dark:text-amber-400 mt-1">
                     {validation.blockedIssues.length}
                   </div>
-                  <div className="text-[11px] text-amber-300/80 mt-1">
+                  <div className="text-[11px] text-amber-800/90 dark:text-amber-300/80 mt-1">
                     Fix now or skip blocked bills during export
                   </div>
                 </div>
@@ -274,13 +274,13 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
               {/* Blocked Bills List */}
               {validation.blockedIssues.length > 0 ? (
                 <div className="space-y-3">
-                  <h3 className="text-xs sm:text-sm font-semibold text-amber-300 flex items-center gap-2">
+                  <h3 className="text-xs sm:text-sm font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0" />
                     <span>Bills Blocked by Pre-Export Validation ({validation.blockedIssues.length})</span>
                   </h3>
-                  <div className="border border-slate-700 rounded-xl overflow-x-auto">
+                  <div className="border border-slate-300 dark:border-slate-700 rounded-xl overflow-x-auto">
                     <table className="w-full text-left text-xs min-w-[540px]">
-                      <thead className="bg-slate-800 text-slate-300">
+                      <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                         <tr>
                           <th className="py-2.5 px-3">Supplier / Party</th>
                           <th className="py-2.5 px-3">Invoice No</th>
@@ -290,19 +290,19 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                           <th className="py-2.5 px-3 text-right">Action</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800 bg-slate-900/60">
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
                         {validation.blockedIssues.map((issue) => (
-                          <tr key={issue.billId} className="hover:bg-slate-800/40">
-                            <td className="py-2.5 px-3 font-medium text-white">{issue.shopName}</td>
-                            <td className="py-2.5 px-3 font-mono text-slate-300">{issue.invoiceNumber}</td>
-                            <td className="py-2.5 px-3 text-slate-300">{issue.billDate}</td>
-                            <td className="py-2.5 px-3 font-mono text-slate-200">
+                          <tr key={issue.billId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-white">{issue.shopName}</td>
+                            <td className="py-2.5 px-3 font-mono text-slate-700 dark:text-slate-300">{issue.invoiceNumber}</td>
+                            <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">{issue.billDate}</td>
+                            <td className="py-2.5 px-3 font-mono text-slate-800 dark:text-slate-200">
                               ₹{issue.grandTotal.toLocaleString('en-IN')}
                             </td>
                             <td className="py-2.5 px-3">
                               <ul className="space-y-1">
                                 {issue.reasons.map((r, idx) => (
-                                  <li key={idx} className="text-amber-300 flex items-center gap-1">
+                                  <li key={idx} className="text-amber-800 dark:text-amber-300 flex items-center gap-1">
                                     <span>•</span> {r}
                                   </li>
                                 ))}
@@ -314,7 +314,7 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                                   onJumpToFixBill(issue.billId);
                                   onClose();
                                 }}
-                                className="px-2.5 py-1 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 font-semibold"
+                                className="px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-200 dark:hover:bg-amber-500/30 font-semibold"
                               >
                                 Fix now
                               </button>
@@ -326,14 +326,14 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="p-4 rounded-xl bg-emerald-950/20 border border-emerald-700/40 text-emerald-300 text-xs flex items-center gap-2">
+                <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-700/40 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
                   All {candidateBills.length} selected bills passed pre-export validation and are ready for TallyPrime XML import.
                 </div>
               )}
 
               {/* Export Buttons */}
-              <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => handleExportTallyXml(false)}
@@ -349,7 +349,7 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                   {validation.blockedIssues.length > 0 && (
                     <button
                       onClick={() => handleExportTallyXml(true)}
-                      className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700"
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold border border-slate-300 dark:border-slate-700"
                     >
                       Force Export All ({candidateBills.length})
                     </button>
@@ -398,9 +398,9 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                             showToast('Zoho Books CSV requires CA Practice Pro (₹0 Launch Offer).');
                           }
                         }}
-                        className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-indigo-900/60 border border-indigo-500/40 text-indigo-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                        className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-300 dark:border-indigo-500/40 text-indigo-800 dark:text-indigo-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                       >
-                        <Lock className="w-3.5 h-3.5 text-indigo-400" />
+                        <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                         {isSignedIn ? 'Zoho Books (Pro · ₹0 Offer)' : 'Zoho Books (Sign In · Pro)'}
                       </button>
                       <button
@@ -413,9 +413,9 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                             showToast('Busy Excel export requires CA Practice Pro (₹0 Launch Offer).');
                           }
                         }}
-                        className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-indigo-900/60 border border-indigo-500/40 text-indigo-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                        className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-300 dark:border-indigo-500/40 text-indigo-800 dark:text-indigo-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                       >
-                        <Lock className="w-3.5 h-3.5 text-indigo-400" />
+                        <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                         {isSignedIn ? 'Busy Excel (Pro · ₹0 Offer)' : 'Busy Excel (Sign In · Pro)'}
                       </button>
                     </>
@@ -429,19 +429,19 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Tally Company Name (SVCURRENTCOMPANY)
                   </label>
                   <input
                     type="text"
                     value={localSettings.companyName}
                     onChange={(e) => setLocalSettings({ ...localSettings, companyName: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                     placeholder="e.g. Sharma & Associates Client Books"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Default Voucher Type
                   </label>
                   <select
@@ -452,7 +452,7 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                         defaultVoucherType: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                   >
                     <option value="Purchase">Purchase</option>
                     <option value="Journal">Journal</option>
@@ -460,7 +460,7 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Purchase Ledger Name (Debit Taxable Value)
                   </label>
                   <input
@@ -469,44 +469,44 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                     onChange={(e) =>
                       setLocalSettings({ ...localSettings, purchaseLedgerName: e.target.value })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Input CGST Ledger Name
                   </label>
                   <input
                     type="text"
                     value={localSettings.cgstLedgerName}
                     onChange={(e) => setLocalSettings({ ...localSettings, cgstLedgerName: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Input SGST Ledger Name
                   </label>
                   <input
                     type="text"
                     value={localSettings.sgstLedgerName}
                     onChange={(e) => setLocalSettings({ ...localSettings, sgstLedgerName: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Input IGST Ledger Name
                   </label>
                   <input
                     type="text"
                     value={localSettings.igstLedgerName}
                     onChange={(e) => setLocalSettings({ ...localSettings, igstLedgerName: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Round-Off Ledger Name
                   </label>
                   <input
@@ -515,11 +515,11 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                     onChange={(e) =>
                       setLocalSettings({ ...localSettings, roundOffLedgerName: e.target.value })
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                   />
                 </div>
                 <div className="flex items-center pt-5">
-                  <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={localSettings.autoCreateMissingPartyLedgers}
@@ -529,7 +529,7 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                           autoCreateMissingPartyLedgers: e.target.checked,
                         })
                       }
-                      className="rounded border-slate-600 bg-slate-800 text-indigo-600"
+                      className="rounded border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-indigo-600"
                     />
                     <span>
                       Auto-create missing Supplier Party Ledgers under <b>Sundry Creditors</b> in XML
@@ -538,8 +538,8 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-800">
-                <div className="text-xs text-emerald-400">{settingsSavedMsg}</div>
+              <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
+                <div className="text-xs text-emerald-700 dark:text-emerald-400">{settingsSavedMsg}</div>
                 <button
                   onClick={handleSaveSettings}
                   disabled={savingSettings}
@@ -554,24 +554,24 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
           {activeTab === 'mappings' && (
             <div className="space-y-6">
               <div>
-                <h3 className="text-sm font-bold text-white mb-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">
                   Zoho Books Bill Import CSV Column Mapping
                 </h3>
-                <div className="border border-slate-700 rounded-xl overflow-hidden">
+                <div className="border border-slate-300 dark:border-slate-700 rounded-xl overflow-hidden">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-800 text-slate-300">
+                    <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                       <tr>
                         <th className="py-2 px-3">Zoho Books Column</th>
                         <th className="py-2 px-3">CA Saarthi AI Field</th>
                         <th className="py-2 px-3">Notes</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800">
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                       {ZOHO_BOOKS_COLUMN_MAPPING_DOCS.map((row, i) => (
                         <tr key={i}>
-                          <td className="py-2 px-3 font-mono text-indigo-300">{row.column}</td>
-                          <td className="py-2 px-3 font-mono text-slate-200">{row.source}</td>
-                          <td className="py-2 px-3 text-slate-400">{row.description}</td>
+                          <td className="py-2 px-3 font-mono text-indigo-700 dark:text-indigo-300">{row.column}</td>
+                          <td className="py-2 px-3 font-mono text-slate-800 dark:text-slate-200">{row.source}</td>
+                          <td className="py-2 px-3 text-slate-600 dark:text-slate-400">{row.description}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -580,24 +580,24 @@ export const TallyExportModal: React.FC<TallyExportModalProps> = ({
               </div>
 
               <div>
-                <h3 className="text-sm font-bold text-white mb-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">
                   Busy Accounting Software Purchase Excel Column Mapping
                 </h3>
-                <div className="border border-slate-700 rounded-xl overflow-hidden">
+                <div className="border border-slate-300 dark:border-slate-700 rounded-xl overflow-hidden">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-800 text-slate-300">
+                    <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                       <tr>
                         <th className="py-2 px-3">Busy Excel Column</th>
                         <th className="py-2 px-3">CA Saarthi AI Field</th>
                         <th className="py-2 px-3">Notes</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800">
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                       {BUSY_EXCEL_COLUMN_MAPPING_DOCS.map((row, i) => (
                         <tr key={i}>
-                          <td className="py-2 px-3 font-mono text-amber-300">{row.column}</td>
-                          <td className="py-2 px-3 font-mono text-slate-200">{row.source}</td>
-                          <td className="py-2 px-3 text-slate-400">{row.description}</td>
+                          <td className="py-2 px-3 font-mono text-amber-800 dark:text-amber-300">{row.column}</td>
+                          <td className="py-2 px-3 font-mono text-slate-800 dark:text-slate-200">{row.source}</td>
+                          <td className="py-2 px-3 text-slate-600 dark:text-slate-400">{row.description}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -881,17 +881,17 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
   const statusBadgeClass = (status: ReconciliationStatus) => {
     switch (status) {
       case 'MATCHED':
-        return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+        return 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/40';
       case 'AMOUNT_MISMATCH':
-        return 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+        return 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-500/40';
       case 'DATE_MISMATCH':
-        return 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40';
+        return 'bg-cyan-100 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-300 border-cyan-300 dark:border-cyan-500/40';
       case 'INVOICE_NO_MISMATCH':
-        return 'bg-purple-500/20 text-purple-300 border-purple-500/40';
+        return 'bg-purple-100 dark:bg-purple-500/20 text-purple-800 dark:text-purple-300 border-purple-300 dark:border-purple-500/40';
       case 'IN_BOOKS_NOT_2B':
-        return 'bg-rose-500/20 text-rose-300 border-rose-500/40';
+        return 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-500/40';
       case 'IN_2B_NOT_BOOKS':
-        return 'bg-orange-500/20 text-orange-300 border-orange-500/40';
+        return 'bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-300 border-orange-300 dark:border-orange-500/40';
     }
   };
 
@@ -903,15 +903,15 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
   return (
     <div className="space-y-6">
       {/* Top Upload & Configuration Bar */}
-      <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-indigo-400" />
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
               GSTR-2B vs Purchase Register Reconciliation
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Client: <span className="text-indigo-300 font-semibold">{clientDisplayName}</span> • Upload GST Portal GSTR-2B (.json or .xlsx) covering B2B, B2BA (Amended), CDNR &amp; CDNRA credit/debit notes.
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+              Client: <span className="text-indigo-700 dark:text-indigo-300 font-semibold">{clientDisplayName}</span> • Upload GST Portal GSTR-2B (.json or .xlsx) covering B2B, B2BA (Amended), CDNR &amp; CDNRA credit/debit notes.
             </p>
           </div>
 
@@ -930,7 +930,7 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
             <button
               onClick={handleLoadSample2bFromBooks}
               disabled={bills.length === 0}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-semibold border border-slate-700"
+              className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-200 text-xs font-semibold border border-slate-300 dark:border-slate-700"
             >
               Simulate 2B from Current Books ({bills.length})
             </button>
@@ -977,21 +977,21 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
         </div>
 
         {parseError && (
-          <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-700/60 text-rose-200 text-xs flex items-center gap-2">
-            <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-700/60 text-rose-800 dark:text-rose-200 text-xs flex items-center gap-2">
+            <XCircle className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0" />
             <span>{parseError}</span>
           </div>
         )}
 
         {uploadedFileName && !parseError && (
-          <div className="text-xs text-emerald-400 flex flex-wrap items-center gap-2">
+          <div className="text-xs text-emerald-700 dark:text-emerald-400 flex flex-wrap items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>
               Loaded <b>{portalInvoices.length}</b> portal record(s) from{' '}
               <span className="font-mono">{uploadedFileName}</span>
             </span>
             {loadedSectionCounts && (
-              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-mono text-emerald-300">
+              <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
                 {formatCountsSummary(loadedSectionCounts)}
               </span>
             )}
@@ -999,9 +999,9 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
         )}
 
         {/* Controls Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">
+            <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
               Amount Rounding Tolerance (₹)
             </label>
             <input
@@ -1011,18 +1011,18 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
               step={0.5}
               value={toleranceRs}
               onChange={(e) => setToleranceRs(Math.max(0, Number(e.target.value) || 0))}
-              className="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs font-mono"
+              className="w-full px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-mono"
             />
           </div>
 
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">
+            <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
               Period Filter (Month / FY)
             </label>
             <select
               value={periodFilter}
               onChange={(e) => setPeriodFilter(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+              className="w-full px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
             >
               <option value="ALL">All Periods</option>
               <option value="FY:2026-27">FY 2026-27</option>
@@ -1035,11 +1035,11 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
           </div>
 
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Filter by Status</label>
+            <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">Filter by Status</label>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+              className="w-full px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
             >
               <option value="ALL">All Statuses ({reconciliation.rows.length})</option>
               {RECON_STATUS_META.map((m) => (
@@ -1051,12 +1051,12 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
           </div>
 
           <div className="flex items-end pb-1">
-            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={approvedOnly}
                 onChange={(e) => setApprovedOnly(e.target.checked)}
-                className="rounded border-slate-600 bg-slate-800 text-indigo-600"
+                className="rounded border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-indigo-600"
               />
               <span>Only Approved Books Bills</span>
             </label>
@@ -1066,40 +1066,40 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
 
       {/* Net ITC Summary Cards (with B2B / B2BA / CDNR / CDNRA breakdown) */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-          <div className="text-xs text-slate-400">Net ITC as per Purchase Books</div>
-          <div className="text-2xl font-bold text-white font-mono mt-1">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <div className="text-xs text-slate-600 dark:text-slate-400">Net ITC as per Purchase Books</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono mt-1">
             ₹{reconciliation.summary.netItcBooks.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
+          <div className="text-[11px] text-slate-600 dark:text-slate-400 font-mono mt-1">
             Gross: ₹{reconciliation.summary.totalItcBooks.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             {' · '}
-            <span className="text-rose-300">
+            <span className="text-rose-700 dark:text-rose-300">
               CN: -₹{reconciliation.summary.creditNoteItcBooks.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </span>
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-          <div className="text-xs text-slate-400">Net ITC as per GSTR-2B Portal</div>
-          <div className="text-2xl font-bold text-indigo-400 font-mono mt-1">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <div className="text-xs text-slate-600 dark:text-slate-400">Net ITC as per GSTR-2B Portal</div>
+          <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 font-mono mt-1">
             ₹{reconciliation.summary.netItc2b.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
+          <div className="text-[11px] text-slate-600 dark:text-slate-400 font-mono mt-1">
             Gross: ₹{reconciliation.summary.totalItc2b.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             {' · '}
-            <span className="text-rose-300">
+            <span className="text-rose-700 dark:text-rose-300">
               CN: -₹{reconciliation.summary.creditNoteItc2b.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </span>
           </div>
         </div>
 
-        <div className="p-4 rounded-2xl bg-rose-950/25 border border-rose-800/50">
-          <div className="text-xs text-rose-300 font-semibold">ITC at Risk (Follow up with Vendors)</div>
-          <div className="text-2xl font-bold text-rose-400 font-mono mt-1">
+        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-800/50">
+          <div className="text-xs text-rose-700 dark:text-rose-300 font-semibold">ITC at Risk (Follow up with Vendors)</div>
+          <div className="text-2xl font-bold text-rose-700 dark:text-rose-400 font-mono mt-1">
             ₹{reconciliation.summary.itcAtRisk.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </div>
-          <div className="text-[11px] text-rose-300/80 mt-1">
+          <div className="text-[11px] text-rose-700/90 dark:text-rose-300/80 mt-1">
             Missing in 2B + excess tax + unbooked 2B credit notes
           </div>
         </div>
@@ -1117,23 +1117,23 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
               onClick={() => setSectionFilter(isSelected ? 'ALL' : sec.code)}
               className={`p-3 rounded-xl border text-left transition ${
                 isSelected
-                  ? 'bg-indigo-950/60 border-indigo-400'
-                  : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500 dark:border-indigo-400'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-slate-200">{sec.label}</span>
-                <span className="text-xs font-mono font-bold text-indigo-300">{stats.count}</span>
+                <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">{sec.label}</span>
+                <span className="text-xs font-mono font-bold text-indigo-700 dark:text-indigo-300">{stats.count}</span>
               </div>
               <div
                 className={`text-sm font-mono font-bold mt-1 ${
-                  stats.netPortalTax < 0 ? 'text-rose-300' : 'text-emerald-300'
+                  stats.netPortalTax < 0 ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'
                 }`}
               >
                 2B Net: {stats.netPortalTax < 0 ? '-' : ''}₹
                 {Math.abs(stats.netPortalTax).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
               </div>
-              <div className="text-[10px] text-slate-400 mt-0.5">
+              <div className="text-[10px] text-slate-600 dark:text-slate-400 mt-0.5">
                 {stats.matched} matched · {stats.mismatch} var · {stats.missingIn2b + stats.missingInBooks} open
                 {isNote ? ' · CN reduces ITC' : ''}
               </div>
@@ -1154,13 +1154,13 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
               onClick={() => setStatusFilter(isSelected ? 'ALL' : m.code)}
               className={`p-3 rounded-xl border text-left transition ${
                 isSelected
-                  ? 'bg-indigo-950/60 border-indigo-500'
-                  : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
             >
-              <div className="text-[11px] font-semibold text-slate-300 line-clamp-1">{m.label}</div>
-              <div className="text-xl font-bold text-white mt-1">{count}</div>
-              <div className="text-[10px] font-mono text-slate-400 mt-1">
+              <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 line-clamp-1">{m.label}</div>
+              <div className="text-xl font-bold text-slate-900 dark:text-white mt-1">{count}</div>
+              <div className="text-[10px] font-mono text-slate-600 dark:text-slate-400 mt-1">
                 Value: ₹{amount.toLocaleString('en-IN')}
               </div>
             </button>
@@ -1169,16 +1169,16 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
       </div>
 
       {/* Side-by-Side Comparison Table */}
-      <div className="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden">
-        <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="text-sm font-bold text-white">
+            <div className="text-sm font-bold text-slate-900 dark:text-white">
               Reconciliation Working Sheet ({filteredRows.length} rows)
             </div>
             {sectionFilter !== 'ALL' && (
               <button
                 onClick={() => setSectionFilter('ALL')}
-                className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-400/40 text-[11px] font-semibold hover:bg-indigo-500/30"
+                className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-400/40 text-[11px] font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/30"
               >
                 Section: {sectionFilter} ×
               </button>
@@ -1189,13 +1189,13 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search supplier, GSTIN, inv/note/orig ref..."
-            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs w-64"
+            className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs w-64"
           />
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-800/90 text-slate-300">
+            <thead className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-300">
               <tr>
                 <th className="py-2.5 px-3">Status &amp; Section</th>
                 <th className="py-2.5 px-3">Supplier &amp; GSTIN</th>
@@ -1207,10 +1207,10 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                 <th className="py-2.5 px-3">Auditor Note &amp; Override</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-slate-600 dark:text-slate-400">
                     No reconciliation rows match the current filter. Upload a GSTR-2B file or click &ldquo;Simulate 2B from Current Books&rdquo; above.
                   </td>
                 </tr>
@@ -1220,16 +1220,16 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                   const isCN = isNoteSection(sec) && row.noteType === 'C';
                   const secBadgeStyle =
                     sec === 'B2BA'
-                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
+                      ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/35'
                       : sec === 'CDNR'
                       ? isCN
-                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
-                        : 'bg-teal-500/15 text-teal-300 border-teal-500/35'
+                        ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/35'
+                        : 'bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-500/35'
                       : sec === 'CDNRA'
-                      ? 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/35'
-                      : 'bg-slate-700/60 text-slate-300 border-slate-600/60';
+                      ? 'bg-fuchsia-50 dark:bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-200 dark:border-fuchsia-500/35'
+                      : 'bg-slate-100 dark:bg-slate-700/60 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600/60';
                   return (
-                  <tr key={row.id} className="hover:bg-slate-800/40">
+                  <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="py-2.5 px-3 space-y-1">
                       <span
                         className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-semibold ${statusBadgeClass(
@@ -1246,44 +1246,44 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                           {isNoteSection(sec) && row.noteType ? ` · ${row.noteType === 'C' ? 'CN' : 'DN'}` : ''}
                         </span>
                         {row.matchedViaOriginalNo && (
-                          <span className="inline-block px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-400/30 text-[10px] font-semibold">
+                          <span className="inline-block px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-300 dark:border-sky-400/30 text-[10px] font-semibold">
                             Amended Match
                           </span>
                         )}
                       </div>
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="font-semibold text-white">{row.supplierName}</div>
-                      <div className="font-mono text-[11px] text-slate-400">{row.supplierGstin}</div>
+                      <div className="font-semibold text-slate-900 dark:text-white">{row.supplierName}</div>
+                      <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400">{row.supplierGstin}</div>
                     </td>
                     <td className="py-2.5 px-3 font-mono">
-                      <div className="text-slate-200">B: {row.bookInvoiceNo || '—'}</div>
-                      <div className="text-indigo-300">2B: {row.portalInvoiceNo || '—'}</div>
+                      <div className="text-slate-800 dark:text-slate-200">B: {row.bookInvoiceNo || '—'}</div>
+                      <div className="text-indigo-700 dark:text-indigo-300">2B: {row.portalInvoiceNo || '—'}</div>
                       {row.originalRefNo && (
-                        <div className="text-[10px] text-sky-300/90">Orig: {row.originalRefNo}</div>
+                        <div className="text-[10px] text-sky-700 dark:text-sky-300/90">Orig: {row.originalRefNo}</div>
                       )}
                     </td>
                     <td className="py-2.5 px-3 font-mono">
-                      <div className="text-slate-200">B: {row.bookDate || '—'}</div>
-                      <div className="text-indigo-300">2B: {row.portalDate || '—'}</div>
+                      <div className="text-slate-800 dark:text-slate-200">B: {row.bookDate || '—'}</div>
+                      <div className="text-indigo-700 dark:text-indigo-300">2B: {row.portalDate || '—'}</div>
                     </td>
                     <td className="py-2.5 px-3 font-mono">
-                      <div className="text-slate-200">
+                      <div className="text-slate-800 dark:text-slate-200">
                         {isCN && row.bookTaxable > 0 ? '-' : ''}₹{row.bookTaxable.toLocaleString('en-IN')}
                       </div>
-                      <div className={isCN ? 'text-rose-300' : 'text-indigo-300'}>
+                      <div className={isCN ? 'text-rose-700 dark:text-rose-300' : 'text-indigo-700 dark:text-indigo-300'}>
                         {isCN && row.portalTaxable > 0 ? '-' : ''}₹{row.portalTaxable.toLocaleString('en-IN')}
                       </div>
                     </td>
                     <td className="py-2.5 px-3 font-mono">
-                      <div className={isCN && row.bookTotalTax > 0 ? 'text-rose-200' : 'text-slate-200'}>
+                      <div className={isCN && row.bookTotalTax > 0 ? 'text-rose-800 dark:text-rose-200' : 'text-slate-800 dark:text-slate-200'}>
                         {isCN && row.bookTotalTax > 0 ? '-' : ''}₹{row.bookTotalTax.toLocaleString('en-IN')}
                       </div>
-                      <div className={isCN && row.portalTotalTax > 0 ? 'text-rose-300' : 'text-indigo-300'}>
+                      <div className={isCN && row.portalTotalTax > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-indigo-700 dark:text-indigo-300'}>
                         {isCN && row.portalTotalTax > 0 ? '-' : ''}₹{row.portalTotalTax.toLocaleString('en-IN')}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-slate-300 max-w-xs">{row.matchReason}</td>
+                    <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 max-w-xs">{row.matchReason}</td>
                     <td className="py-2.5 px-3">
                       <div className="flex items-center gap-1.5">
                         <input
@@ -1291,11 +1291,11 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                           value={manualOverrides[row.id]?.note ?? row.note ?? ''}
                           onChange={(e) => handleNoteChange(row.id, e.target.value)}
                           placeholder="Add CA note..."
-                          className="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white text-[11px] w-32"
+                          className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-[11px] w-32"
                         />
                         <button
                           onClick={() => handleManualStatusToggle(row)}
-                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-semibold shrink-0"
+                          className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-[10px] font-semibold shrink-0"
                           title="Toggle manual Match / Unmatch override"
                         >
                           {row.status === 'MATCHED' ? 'Unmatch' : 'Force Match'}
@@ -1314,7 +1314,7 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
       {/* Vendor-Wise GSTR-2B Follow-Up Center Modal / Drawer */}
       {followUpOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-slate-950/75 backdrop-blur-sm p-3 sm:p-6"
           role="dialog"
           aria-modal="true"
           aria-label="Vendor-wise GSTR-2B Follow-Up Center"
@@ -1322,17 +1322,17 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
             if (e.target === e.currentTarget) setFollowUpOpen(false);
           }}
         >
-          <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 shadow-2xl overflow-hidden">
             {/* Modal Header */}
-            <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-900/95">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-white/95 dark:bg-slate-900/95">
               <div>
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-amber-400" />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-amber-700 dark:text-amber-400" />
                   Vendor-Wise GSTR-2B Follow-Up Center
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {clientDisplayName} · <b className="text-slate-200">{vendorFollowUps.length}</b> supplier(s) · Total ITC at Risk:{' '}
-                  <span className="text-rose-400 font-mono font-semibold">
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  {clientDisplayName} · <b className="text-slate-800 dark:text-slate-200">{vendorFollowUps.length}</b> supplier(s) · Total ITC at Risk:{' '}
+                  <span className="text-rose-700 dark:text-rose-400 font-mono font-semibold">
                     ₹{totalFollowUpRisk.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </span>
                 </p>
@@ -1356,7 +1356,7 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                 <button
                   onClick={() => setFollowUpOpen(false)}
                   aria-label="Close Vendor Follow-Up Center"
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1365,23 +1365,23 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
 
             {/* Body: Two-Pane Desktop Layout (Stacked on Mobile) */}
             {vendorFollowUps.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-400">
+              <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-400">
                 No missing or mismatched invoices require vendor follow-up right now.
               </div>
             ) : (
               <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
                 {/* Left Column: Supplier GSTIN List */}
-                <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-800 flex flex-col max-h-60 lg:max-h-full">
-                  <div className="p-3 border-b border-slate-800">
+                <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col max-h-60 lg:max-h-full">
+                  <div className="p-3 border-b border-slate-200 dark:border-slate-800">
                     <input
                       type="text"
                       value={vendorSearch}
                       onChange={(e) => setVendorSearch(e.target.value)}
                       placeholder="Filter supplier name or GSTIN..."
-                      className="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                      className="w-full px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                     />
                   </div>
-                  <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80">
+                  <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/80">
                     {filteredVendors.length === 0 ? (
                       <div className="p-4 text-xs text-slate-500 text-center">No matching suppliers.</div>
                     ) : (
@@ -1393,49 +1393,49 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                             onClick={() => setSelectedVendorKey(v.vendorKey)}
                             className={`w-full text-left p-3 transition ${
                               isActive
-                                ? 'bg-indigo-950/60 border-l-2 border-indigo-400'
-                                : 'hover:bg-slate-800/50 border-l-2 border-transparent'
+                                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-l-2 border-indigo-500 dark:border-indigo-400'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800/50 border-l-2 border-transparent'
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
-                                <div className="text-xs font-bold text-white truncate">{v.supplierName}</div>
-                                <div className="text-[11px] font-mono text-slate-400 truncate">
+                                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{v.supplierName}</div>
+                                <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate">
                                   {v.supplierGstin || 'No GSTIN'}
                                 </div>
                               </div>
                               <div className="text-right shrink-0">
-                                <div className="text-xs font-mono font-bold text-rose-400">
+                                <div className="text-xs font-mono font-bold text-rose-700 dark:text-rose-400">
                                   ₹{v.itcAtRisk.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                                 </div>
-                                <div className="text-[10px] text-slate-400">
+                                <div className="text-[10px] text-slate-600 dark:text-slate-400">
                                   {v.totalIssues} item{v.totalIssues === 1 ? '' : 's'}
                                 </div>
                               </div>
                             </div>
                             <div className="flex flex-wrap gap-1 mt-1.5">
                               {v.missingIn2bCount > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px] font-semibold">
+                                <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">
                                   {v.missingIn2bCount} missing
                                 </span>
                               )}
                               {v.amountMismatchCount > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-semibold">
+                                <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
                                   {v.amountMismatchCount} amt diff
                                 </span>
                               )}
                               {v.dateMismatchCount > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-semibold">
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-500/15 text-cyan-800 dark:text-cyan-300 text-[10px] font-semibold">
                                   {v.dateMismatchCount} date
                                 </span>
                               )}
                               {v.invoiceNoMismatchCount > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 text-[10px] font-semibold">
+                                <span className="px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-500/15 text-purple-800 dark:text-purple-300 text-[10px] font-semibold">
                                   {v.invoiceNoMismatchCount} ref no
                                 </span>
                               )}
                               {v.unbookedCreditNoteCount > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 text-[10px] font-semibold">
+                                <span className="px-1.5 py-0.5 rounded bg-orange-50 dark:bg-orange-500/15 text-orange-800 dark:text-orange-300 text-[10px] font-semibold">
                                   {v.unbookedCreditNoteCount} 2B CN
                                 </span>
                               )}
@@ -1466,8 +1466,8 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                       {/* Vendor Header */}
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
-                          <div className="text-sm font-bold text-white">{activeVendor.supplierName}</div>
-                          <div className="text-xs font-mono text-indigo-300">
+                          <div className="text-sm font-bold text-slate-900 dark:text-white">{activeVendor.supplierName}</div>
+                          <div className="text-xs font-mono text-indigo-700 dark:text-indigo-300">
                             GSTIN: {activeVendor.supplierGstin || 'Not available'}
                           </div>
                         </div>
@@ -1476,9 +1476,9 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                             exportSingleVendorExcel(activeVendor, clientDisplayName, periodLabel);
                             if (showToast) showToast(`Downloaded discrepancy sheet for ${activeVendor.supplierName}.`);
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold flex items-center gap-1.5"
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5"
                         >
-                          <Download className="w-3.5 h-3.5 text-emerald-400" />
+                          <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                           Vendor Excel (.xlsx)
                         </button>
                       </div>
@@ -1486,7 +1486,7 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                       {/* Optional Contact Inputs for Direct Send */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">
+                          <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
                             Supplier WhatsApp No (optional, 10-digit)
                           </label>
                           <input
@@ -1499,11 +1499,11 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                               }))
                             }
                             placeholder="e.g. 9876543210"
-                            className="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs font-mono"
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-mono"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">
+                          <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
                             Supplier Accounts Email (optional)
                           </label>
                           <input
@@ -1516,21 +1516,21 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                               }))
                             }
                             placeholder="accounts@supplier.co.in"
-                            className="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs"
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                           />
                         </div>
                       </div>
 
                       {/* Channel Tabs + Message Preview */}
-                      <div className="rounded-xl bg-slate-950/60 border border-slate-800 overflow-hidden">
-                        <div className="px-3 py-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/70">
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 overflow-hidden">
+                        <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900/70">
                           <div className="flex items-center gap-1">
                             <button
                               onClick={() => setFollowUpChannel('whatsapp')}
                               className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 ${
                                 followUpChannel === 'whatsapp'
                                   ? 'bg-emerald-600 text-white'
-                                  : 'text-slate-300 hover:bg-slate-800'
+                                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
                               }`}
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
@@ -1541,7 +1541,7 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                               className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 ${
                                 followUpChannel === 'email'
                                   ? 'bg-indigo-600 text-white'
-                                  : 'text-slate-300 hover:bg-slate-800'
+                                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
                               }`}
                             >
                               <Mail className="w-3.5 h-3.5" />
@@ -1557,11 +1557,11 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                                   : msg.body
                               )
                             }
-                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-semibold flex items-center gap-1"
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-[11px] font-semibold flex items-center gap-1"
                           >
                             {isCopied ? (
                               <>
-                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                                 Copied!
                               </>
                             ) : (
@@ -1574,17 +1574,17 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                         </div>
 
                         {followUpChannel === 'email' && (
-                          <div className="px-3 py-2 border-b border-slate-800 text-[11px] text-slate-300">
+                          <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-700 dark:text-slate-300">
                             <span className="text-slate-500">Subject: </span>
                             <span className="font-semibold">{msg.subject}</span>
                           </div>
                         )}
 
-                        <pre className="p-3 text-xs text-slate-200 font-sans whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
+                        <pre className="p-3 text-xs text-slate-800 dark:text-slate-200 font-sans whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
                           {msg.body}
                         </pre>
 
-                        <div className="px-3 py-2.5 border-t border-slate-800 flex flex-wrap items-center gap-2 bg-slate-900/50">
+                        <div className="px-3 py-2.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2 bg-slate-50 dark:bg-slate-900/50">
                           <a
                             href={waUrl}
                             target="_blank"
@@ -1607,11 +1607,11 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                       </div>
 
                       {/* Affected Documents List */}
-                      <div className="rounded-xl border border-slate-800 overflow-hidden">
-                        <div className="px-3 py-2 bg-slate-800/70 text-[11px] font-bold text-slate-300">
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                        <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/70 text-[11px] font-bold text-slate-700 dark:text-slate-300">
                           Affected Invoices &amp; Notes ({activeVendor.rows.length})
                         </div>
-                        <div className="divide-y divide-slate-800 max-h-48 overflow-y-auto">
+                        <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-48 overflow-y-auto">
                           {activeVendor.rows.map((r) => {
                             const ref =
                               r.bookInvoiceNo && r.bookInvoiceNo !== '-'
@@ -1622,12 +1622,12 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                             return (
                               <div key={r.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                                 <div className="min-w-0">
-                                  <span className="font-mono font-semibold text-white">{ref}</span>
-                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">
+                                  <span className="font-mono font-semibold text-slate-900 dark:text-white">{ref}</span>
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-700 dark:text-slate-300">
                                     {sec}
                                     {r.noteType ? `·${r.noteType}` : ''}
                                   </span>
-                                  <span className="ml-2 text-[11px] text-slate-400">{dt}</span>
+                                  <span className="ml-2 text-[11px] text-slate-600 dark:text-slate-400">{dt}</span>
                                 </div>
                                 <span
                                   className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${statusBadgeClass(
@@ -1653,7 +1653,7 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
       {/* GSTR-3B Table 4 ITC Working & HSN Summary Modal */}
       {gstr3bOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-slate-950/75 backdrop-blur-sm p-3 sm:p-6"
           role="dialog"
           aria-modal="true"
           aria-label="GSTR-3B Table 4 ITC Working and HSN Summary"
@@ -1661,16 +1661,16 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
             if (e.target === e.currentTarget) setGstr3bOpen(false);
           }}
         >
-          <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 shadow-2xl overflow-hidden">
             {/* Modal Header */}
-            <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-900/95">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-white/95 dark:bg-slate-900/95">
               <div>
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <FileSpreadsheet className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4 text-cyan-700 dark:text-cyan-400" />
                   GSTR-3B Table 4 ITC Working &amp; HSN Summary
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {clientDisplayName} · Period: <b className="text-slate-200">{periodFilter === 'ALL' ? 'All Periods' : periodFilter}</b> · Draft working paper (verify before filing)
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  {clientDisplayName} · Period: <b className="text-slate-800 dark:text-slate-200">{periodFilter === 'ALL' ? 'All Periods' : periodFilter}</b> · Draft working paper (verify before filing)
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1692,7 +1692,7 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                 <button
                   onClick={() => setGstr3bOpen(false)}
                   aria-label="Close GSTR-3B and HSN modal"
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1700,13 +1700,13 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
             </div>
 
             {/* Sub-Tabs */}
-            <div className="px-5 py-2.5 border-b border-slate-800 flex flex-wrap items-center gap-2 bg-slate-900/60">
+            <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2 bg-slate-50/70 dark:bg-slate-900/60">
               <button
                 onClick={() => setGstr3bTab('table4')}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
                   gstr3bTab === 'table4'
                     ? 'bg-cyan-600 text-white'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 Table 4 — ITC Working
@@ -1716,12 +1716,12 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
                   gstr3bTab === 'hsn'
                     ? 'bg-cyan-600 text-white'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <span>HSN Summary ({hsnSummaryRows.length})</span>
                 {missingHsnCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px] font-mono">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10px] font-mono">
                     {missingHsnCount} missing
                   </span>
                 )}
@@ -1734,31 +1734,31 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                 <>
                   {/* 4 Key KPI Tiles */}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
-                      <div className="text-[11px] text-slate-400">4(A)(5) All Other ITC</div>
-                      <div className="text-lg font-bold font-mono text-white mt-0.5">
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">4(A)(5) All Other ITC</div>
+                      <div className="text-lg font-bold font-mono text-slate-900 dark:text-white mt-0.5">
                         ₹{gstr3bWorking.eligibleAllOther.total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </div>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
-                      <div className="text-[11px] text-slate-400">4(B)(2) CN Reversals</div>
-                      <div className="text-lg font-bold font-mono text-rose-300 mt-0.5">
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">4(B)(2) CN Reversals</div>
+                      <div className="text-lg font-bold font-mono text-rose-700 dark:text-rose-300 mt-0.5">
                         -₹{gstr3bWorking.reversalsCreditNotes.total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </div>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-700/50">
-                      <div className="text-[11px] text-emerald-300 font-semibold">4(C) Net ITC Available</div>
-                      <div className="text-lg font-bold font-mono text-emerald-300 mt-0.5">
+                    <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-700/50">
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">4(C) Net ITC Available</div>
+                      <div className="text-lg font-bold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
                         ₹{gstr3bWorking.netItcAvailable.total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </div>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
-                      <div className="text-[11px] text-slate-400">Diff [4(C) − Books Net]</div>
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">Diff [4(C) − Books Net]</div>
                       <div
                         className={`text-lg font-bold font-mono mt-0.5 ${
                           Math.abs(gstr3bWorking.varianceVsBooks.total) <= 1
-                            ? 'text-emerald-300'
-                            : 'text-amber-300'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-amber-800 dark:text-amber-300'
                         }`}
                       >
                         {gstr3bWorking.varianceVsBooks.total < 0 ? '-' : ''}₹
@@ -1768,9 +1768,9 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                   </div>
 
                   {/* Table 4 Grid */}
-                  <div className="rounded-xl border border-slate-800 overflow-x-auto">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-800/90 text-slate-300">
+                      <thead className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-300">
                         <tr>
                           <th className="py-2.5 px-3">GSTR-3B Table 4 Row</th>
                           <th className="py-2.5 px-2 text-right">Docs</th>
@@ -1781,21 +1781,21 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                           <th className="py-2.5 px-3 text-right">Total (₹)</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800">
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                         {gstr3bWorking.rows.map((r) => {
                           const prefix = r.isDeduction && r.tax.total > 0 ? '-' : '';
                           const rowClass = r.isSummary
-                            ? 'bg-emerald-950/35 font-bold text-emerald-200'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/35 font-bold text-emerald-800 dark:text-emerald-200'
                             : r.isDeduction
-                            ? 'bg-rose-950/15 text-rose-200'
-                            : 'hover:bg-slate-800/40 text-slate-200';
+                            ? 'bg-rose-50 dark:bg-rose-950/15 text-rose-800 dark:text-rose-200'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 text-slate-800 dark:text-slate-200';
                           return (
                             <tr key={r.code} className={rowClass}>
                               <td className="py-2.5 px-3">
-                                <div className={r.isSummary ? 'text-emerald-200 font-bold' : 'text-white font-semibold'}>
+                                <div className={r.isSummary ? 'text-emerald-800 dark:text-emerald-200 font-bold' : 'text-slate-900 dark:text-white font-semibold'}>
                                   {r.label}
                                 </div>
-                                <div className="text-[10px] text-slate-400 font-normal mt-0.5">{r.description}</div>
+                                <div className="text-[10px] text-slate-600 dark:text-slate-400 font-normal mt-0.5">{r.description}</div>
                               </td>
                               <td className="py-2.5 px-2 text-right font-mono">{r.docCount}</td>
                               <td className="py-2.5 px-3 text-right font-mono">
@@ -1822,30 +1822,30 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
 
                   {/* Reconciliation Bridge Strip */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="p-3 rounded-xl bg-amber-950/20 border border-amber-700/40">
-                      <div className="text-amber-300 font-semibold">Pending in Books (Not in 2B — Hold)</div>
-                      <div className="font-mono text-white font-bold mt-1">
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-700/40">
+                      <div className="text-amber-800 dark:text-amber-300 font-semibold">Pending in Books (Not in 2B — Hold)</div>
+                      <div className="font-mono text-slate-900 dark:text-white font-bold mt-1">
                         ₹{gstr3bWorking.pendingBooksNotIn2b.total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400 mt-0.5">
                         {gstr3bWorking.pendingBooksCount} bill(s) withheld from 4(A)(5)
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-indigo-950/25 border border-indigo-700/40">
-                      <div className="text-indigo-300 font-semibold">Unbooked in GSTR-2B (Not in Books)</div>
-                      <div className="font-mono text-white font-bold mt-1">
+                    <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-700/40">
+                      <div className="text-indigo-700 dark:text-indigo-300 font-semibold">Unbooked in GSTR-2B (Not in Books)</div>
+                      <div className="font-mono text-slate-900 dark:text-white font-bold mt-1">
                         ₹{gstr3bWorking.unbookedPortalItc.total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400 mt-0.5">
                         {gstr3bWorking.unbookedPortalCount} invoice(s) to verify &amp; record
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-                      <div className="text-slate-300 font-semibold">Net ITC as per Purchase Books</div>
-                      <div className="font-mono text-white font-bold mt-1">
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                      <div className="text-slate-700 dark:text-slate-300 font-semibold">Net ITC as per Purchase Books</div>
+                      <div className="font-mono text-slate-900 dark:text-white font-bold mt-1">
                         ₹{gstr3bWorking.booksNetItc.total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400 mt-0.5">
                         IGST ₹{gstr3bWorking.booksNetItc.igst.toLocaleString('en-IN')} · CGST ₹{gstr3bWorking.booksNetItc.cgst.toLocaleString('en-IN')} · SGST ₹{gstr3bWorking.booksNetItc.sgst.toLocaleString('en-IN')}
                       </div>
                     </div>
@@ -1860,23 +1860,23 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                       value={hsnSearch}
                       onChange={(e) => setHsnSearch(e.target.value)}
                       placeholder="Search HSN/SAC, item description, UQC, or GST rate..."
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs w-72"
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs w-72"
                     />
-                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={hsnMissingOnly}
                         onChange={(e) => setHsnMissingOnly(e.target.checked)}
-                        className="rounded border-slate-600 bg-slate-800 text-amber-500"
+                        className="rounded border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-amber-500"
                       />
                       <span>Missing HSN only ({missingHsnCount})</span>
                     </label>
                   </div>
 
                   {/* HSN Summary Table */}
-                  <div className="rounded-xl border border-slate-800 overflow-x-auto">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-800/90 text-slate-300">
+                      <thead className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-300">
                         <tr>
                           <th className="py-2.5 px-3">HSN/SAC</th>
                           <th className="py-2.5 px-3">Description</th>
@@ -1891,56 +1891,56 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                           <th className="py-2.5 px-2 text-right">Docs</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800">
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                         {filteredHsnRows.length === 0 ? (
                           <tr>
-                            <td colSpan={11} className="py-8 text-center text-slate-400">
+                            <td colSpan={11} className="py-8 text-center text-slate-600 dark:text-slate-400">
                               No HSN rows match the current filter.
                             </td>
                           </tr>
                         ) : (
                           filteredHsnRows.map((r) => (
-                            <tr key={`${r.hsnCode}-${r.uqc}-${r.gstRate}`} className="hover:bg-slate-800/40">
+                            <tr key={`${r.hsnCode}-${r.uqc}-${r.gstRate}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                               <td className="py-2 px-3 font-mono font-semibold">
-                                <span className={r.hsnCode === 'UNSPECIFIED' ? 'text-amber-300' : 'text-cyan-300'}>
+                                <span className={r.hsnCode === 'UNSPECIFIED' ? 'text-amber-800 dark:text-amber-300' : 'text-cyan-800 dark:text-cyan-300'}>
                                   {r.hsnCode}
                                 </span>
                                 {r.noteAdjusted && (
-                                  <span className="ml-1 px-1 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[9px] font-bold">
+                                  <span className="ml-1 px-1 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[9px] font-bold">
                                     CN
                                   </span>
                                 )}
                               </td>
-                              <td className="py-2 px-3 text-slate-200 max-w-xs truncate">{r.description || '—'}</td>
-                              <td className="py-2 px-2 font-mono text-slate-300">{r.uqc}</td>
-                              <td className="py-2 px-2 text-right font-mono text-slate-300">{r.gstRate}%</td>
-                              <td className="py-2 px-2 text-right font-mono text-slate-200">
+                              <td className="py-2 px-3 text-slate-800 dark:text-slate-200 max-w-xs truncate">{r.description || '—'}</td>
+                              <td className="py-2 px-2 font-mono text-slate-700 dark:text-slate-300">{r.uqc}</td>
+                              <td className="py-2 px-2 text-right font-mono text-slate-700 dark:text-slate-300">{r.gstRate}%</td>
+                              <td className="py-2 px-2 text-right font-mono text-slate-800 dark:text-slate-200">
                                 {r.totalQty.toLocaleString('en-IN')}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-white">
+                              <td className="py-2 px-3 text-right font-mono text-slate-900 dark:text-white">
                                 {r.taxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-slate-300">
+                              <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
                                 {r.igst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-slate-300">
+                              <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
                                 {r.cgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono text-slate-300">
+                              <td className="py-2 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
                                 {r.sgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-300">
+                              <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-700 dark:text-indigo-300">
                                 {r.totalTax.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </td>
-                              <td className="py-2 px-2 text-right font-mono text-slate-400">{r.docCount}</td>
+                              <td className="py-2 px-2 text-right font-mono text-slate-600 dark:text-slate-400">{r.docCount}</td>
                             </tr>
                           ))
                         )}
                       </tbody>
                       {filteredHsnRows.length > 0 && (
-                        <tfoot className="bg-slate-800/80 font-bold text-white border-t border-slate-700">
+                        <tfoot className="bg-slate-50 dark:bg-slate-800/80 font-bold text-slate-900 dark:text-white border-t border-slate-300 dark:border-slate-700">
                           <tr>
-                            <td colSpan={5} className="py-2.5 px-3 text-right text-[11px] uppercase tracking-wide text-slate-300">
+                            <td colSpan={5} className="py-2.5 px-3 text-right text-[11px] uppercase tracking-wide text-slate-700 dark:text-slate-300">
                               Totals ({filteredHsnRows.length} groups)
                             </td>
                             <td className="py-2.5 px-3 text-right font-mono">
@@ -1955,7 +1955,7 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                             <td className="py-2.5 px-3 text-right font-mono">
                               {hsnTotals.sgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                             </td>
-                            <td className="py-2.5 px-3 text-right font-mono text-emerald-300">
+                            <td className="py-2.5 px-3 text-right font-mono text-emerald-700 dark:text-emerald-300">
                               {hsnTotals.totalTax.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                             </td>
                             <td />
@@ -1964,8 +1964,8 @@ export const Gstr2bReconciliationTab: React.FC<Gstr2bReconciliationTabProps> = (
                       )}
                     </table>
                   </div>
-                  <p className="text-[11px] text-slate-400">
-                    Note: HSN totals are aggregated from your Purchase Register line items (Credit Notes marked <span className="text-rose-300 font-semibold">CN</span> are subtracted). Verify before GSTR-3B / GSTR-9 preparation.
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Note: HSN totals are aggregated from your Purchase Register line items (Credit Notes marked <span className="text-rose-700 dark:text-rose-300 font-semibold">CN</span> are subtracted). Verify before GSTR-3B / GSTR-9 preparation.
                   </p>
                 </>
               )}
@@ -2149,26 +2149,26 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
   return (
     <div className="space-y-6">
       {/* Section 1: Clients Overview & Workspace Switcher (Part 3) */}
-      <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              <Building2 className="w-5 h-5 text-indigo-400" />
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Building2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
               Client-Wise CA Firm Workspaces
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               All scanning, master sheets, GSTR-2B reconciliation, and Tally XML exports are isolated per selected client.
             </p>
           </div>
           <button
             onClick={startNewClient}
-            className={`px-4 py-2 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
               canAddMoreClients
-                ? 'bg-indigo-600 hover:bg-indigo-500'
-                : 'bg-slate-800 hover:bg-indigo-900/60 border border-indigo-500/40 text-indigo-200'
+                ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                : 'bg-indigo-50 dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-300 dark:border-indigo-500/40 text-indigo-800 dark:text-indigo-200'
             }`}
           >
-            {canAddMoreClients ? <Plus className="w-4 h-4" /> : <Lock className="w-4 h-4 text-indigo-400" />}
+            {canAddMoreClients ? <Plus className="w-4 h-4" /> : <Lock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />}
             Add New Client ({clients.length}/{maxClientsForPlan})
           </button>
         </div>
@@ -2193,51 +2193,51 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
         {editingClient && (
           <form
             onSubmit={handleSaveClientForm}
-            className="p-4 rounded-xl bg-slate-800/80 border border-indigo-500/40 space-y-3"
+            className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-indigo-300 dark:border-indigo-500/40 space-y-3"
           >
-            <div className="text-xs font-bold text-indigo-300">
+            <div className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
               {clients.some((c) => c.id === editingClient.id) ? 'Edit Client Profile' : 'Create New Client Workspace'}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
-                <label className="block text-[11px] text-slate-300 mb-1">Client Legal / Trade Name *</label>
+                <label className="block text-[11px] text-slate-700 dark:text-slate-300 mb-1">Client Legal / Trade Name *</label>
                 <input
                   type="text"
                   required
                   value={clientName}
                   onChange={(e) => setClientName(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                  className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                   placeholder="e.g. Apex Manufacturing Pvt Ltd"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-300 mb-1">Client GSTIN (15-char)</label>
+                <label className="block text-[11px] text-slate-700 dark:text-slate-300 mb-1">Client GSTIN (15-char)</label>
                 <input
                   type="text"
                   maxLength={15}
                   value={clientGstin}
                   onChange={(e) => setClientGstin(e.target.value.toUpperCase())}
-                  className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs font-mono"
+                  className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-mono"
                   placeholder="27AABCU9603R1ZM"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-300 mb-1">PAN (10-char)</label>
+                <label className="block text-[11px] text-slate-700 dark:text-slate-300 mb-1">PAN (10-char)</label>
                 <input
                   type="text"
                   maxLength={10}
                   value={clientPan}
                   onChange={(e) => setClientPan(e.target.value.toUpperCase())}
-                  className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs font-mono"
+                  className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-mono"
                   placeholder="AABCU9603R"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-300 mb-1">Financial Year</label>
+                <label className="block text-[11px] text-slate-700 dark:text-slate-300 mb-1">Financial Year</label>
                 <select
                   value={clientFy}
                   onChange={(e) => setClientFy(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                  className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                 >
                   <option value="2026-27">2026-27</option>
                   <option value="2025-26">2025-26</option>
@@ -2246,12 +2246,12 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-[11px] text-slate-300 mb-1">Audit &amp; Filing Notes</label>
+              <label className="block text-[11px] text-slate-700 dark:text-slate-300 mb-1">Audit &amp; Filing Notes</label>
               <input
                 type="text"
                 value={clientNotes}
                 onChange={(e) => setClientNotes(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
                 placeholder="Monthly GSTR-3B filer, TallyPrime books maintained..."
               />
             </div>
@@ -2259,7 +2259,7 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setEditingClient(null)}
-                className="px-3 py-1.5 rounded-lg bg-slate-700 text-slate-200 text-xs"
+                className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs"
               >
                 Cancel
               </button>
@@ -2274,9 +2274,9 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
         )}
 
         {/* Clients Overview Table */}
-        <div className="border border-slate-800 rounded-xl overflow-x-auto">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-800/90 text-slate-300">
+            <thead className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-300">
               <tr>
                 <th className="py-2.5 px-3">Client Name</th>
                 <th className="py-2.5 px-3">GSTIN / PAN</th>
@@ -2285,10 +2285,10 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                 <th className="py-2.5 px-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {clients.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-6 px-3 text-center text-slate-400">
+                  <td colSpan={5} className="py-6 px-3 text-center text-slate-600 dark:text-slate-400">
                     No client workspaces saved. Click &quot;+ New Client&quot; above to create one.
                   </td>
                 </tr>
@@ -2298,49 +2298,49 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                 return (
                   <tr
                     key={c.id}
-                    className={`${isSelected ? 'bg-indigo-950/30' : 'hover:bg-slate-800/40'} ${
+                    className={`${isSelected ? 'bg-indigo-50 dark:bg-indigo-950/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'} ${
                       c.archived ? 'opacity-60' : ''
                     }`}
                   >
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2">
-                        <span className="font-bold text-white">{c.name}</span>
+                        <span className="font-bold text-slate-900 dark:text-white">{c.name}</span>
                         {isSelected && (
-                          <span className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[10px] font-semibold">
+                          <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold">
                             Active Client
                           </span>
                         )}
                         {c.archived && (
-                          <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-300 text-[10px]">
+                          <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-[10px]">
                             Archived
                           </span>
                         )}
                       </div>
-                      {c.notes && <div className="text-[11px] text-slate-400 mt-0.5">{c.notes}</div>}
+                      {c.notes && <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">{c.notes}</div>}
                     </td>
-                    <td className="py-3 px-3 font-mono text-slate-300">
+                    <td className="py-3 px-3 font-mono text-slate-700 dark:text-slate-300">
                       <div>GSTIN: {c.gstin || 'Unregistered'}</div>
-                      <div className="text-[11px] text-slate-400">PAN: {c.pan || '—'}</div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">PAN: {c.pan || '—'}</div>
                     </td>
-                    <td className="py-3 px-3 font-mono text-slate-300">{c.financialYear}</td>
+                    <td className="py-3 px-3 font-mono text-slate-700 dark:text-slate-300">{c.financialYear}</td>
                     <td className="py-3 px-3">
                       {isSelected ? (
                         <div className="flex flex-wrap items-center gap-3 text-[11px]">
-                          <span className="text-slate-200">
+                          <span className="text-slate-800 dark:text-slate-200">
                             Bills: <b>{activeMetrics.billCount}</b>
                           </span>
-                          <span className="text-slate-200 font-mono">
+                          <span className="text-slate-800 dark:text-slate-200 font-mono">
                             Taxable: <b>₹{activeMetrics.totalTaxable.toLocaleString('en-IN')}</b>
                           </span>
-                          <span className="text-indigo-300 font-mono">
+                          <span className="text-indigo-700 dark:text-indigo-300 font-mono">
                             GST: <b>₹{activeMetrics.totalGst.toLocaleString('en-IN')}</b>
                           </span>
-                          <span className="text-amber-300">
+                          <span className="text-amber-800 dark:text-amber-300">
                             Pending Review: <b>{activeMetrics.pendingReviewCount}</b>
                           </span>
                         </div>
                       ) : (
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">
                           Switch to client to view live Firestore totals
                         </span>
                       )}
@@ -2357,14 +2357,14 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                         )}
                         <button
                           onClick={() => startEditClient(c)}
-                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                          className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300"
                           title="Edit client"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => handleToggleArchiveClient(c)}
-                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                          className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300"
                           title={c.archived ? 'Unarchive client' : 'Archive client'}
                         >
                           <Archive className="w-3.5 h-3.5" />
@@ -2375,7 +2375,7 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                               const fn = onDeleteClient || onDeleteClientData;
                               if (fn) fn(c.id);
                             }}
-                            className="p-1.5 rounded bg-slate-800 hover:bg-rose-900/60 text-rose-400"
+                            className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-400"
                             title="Delete client workspace"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2393,25 +2393,25 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
       </div>
 
       {/* Section 2: Team Access & Role-Based Approval Workflow (Part 4) */}
-      <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              <Users className="w-5 h-5 text-emerald-400" />
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Users className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
               Team Access &amp; Approval Workflow (RBAC)
             </h2>
-            <p className="text-xs text-slate-400">
-              Roles: <b>Owner/CA</b> (full access), <b>Reviewer</b> (can approve/reject bills), <b>Staff</b> (upload &amp; submit only). Enforced in UI and <code className="text-indigo-300">firestore.rules</code>.
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Roles: <b>Owner/CA</b> (full access), <b>Reviewer</b> (can approve/reject bills), <b>Staff</b> (upload &amp; submit only). Enforced in UI and <code className="text-indigo-700 dark:text-indigo-300">firestore.rules</code>.
             </p>
           </div>
 
           {hasTeamRbac && (
-            <div className="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-700">
-              <span className="text-xs text-slate-300">Active Role Mode:</span>
+            <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700">
+              <span className="text-xs text-slate-700 dark:text-slate-300">Active Role Mode:</span>
               <select
                 value={currentFirmRole}
                 onChange={(e) => onChangeFirmRole(e.target.value as FirmRole)}
-                className="bg-slate-900 text-white text-xs font-bold px-2.5 py-1 rounded border border-slate-700"
+                className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-bold px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700"
               >
                 <option value="Owner/CA">Owner/CA</option>
                 <option value="Reviewer">Reviewer</option>
@@ -2439,7 +2439,7 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
           isOwnerRole && (
           <form
             onSubmit={handleInviteTeamMember}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-800/60 border border-slate-700"
+            className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-300 dark:border-slate-700"
           >
             <input
               type="email"
@@ -2447,19 +2447,19 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
               placeholder="colleague@cafirm.in (Google Email)"
-              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+              className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
             />
             <input
               type="text"
               value={inviteName}
               onChange={(e) => setInviteName(e.target.value)}
               placeholder="Staff / Article / CA Name"
-              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+              className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
             />
             <select
               value={inviteRole}
               onChange={(e) => setInviteRole(e.target.value as FirmRole)}
-              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+              className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs"
             >
               <option value="Staff">Staff (Upload &amp; Submit)</option>
               <option value="Reviewer">Reviewer (Approve / Reject)</option>
@@ -2474,9 +2474,9 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
           </form>
         ))}
 
-        <div className="border border-slate-800 rounded-xl overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-800 text-slate-300">
+            <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
               <tr>
                 <th className="py-2 px-3">Name &amp; Google Email</th>
                 <th className="py-2 px-3">Firm Role</th>
@@ -2484,10 +2484,10 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                 <th className="py-2 px-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {teamMembers.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-4 text-center text-slate-400">
+                  <td colSpan={4} className="py-4 text-center text-slate-600 dark:text-slate-400">
                     No additional team members invited yet. Use the form above to invite articles, staff, or reviewers by Google email.
                   </td>
                 </tr>
@@ -2495,15 +2495,15 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                 teamMembers.map((m) => (
                   <tr key={m.id}>
                     <td className="py-2.5 px-3">
-                      <div className="font-semibold text-white">{m.name}</div>
-                      <div className="text-slate-400 font-mono text-[11px]">{m.email}</div>
+                      <div className="font-semibold text-slate-900 dark:text-white">{m.name}</div>
+                      <div className="text-slate-600 dark:text-slate-400 font-mono text-[11px]">{m.email}</div>
                     </td>
                     <td className="py-2.5 px-3">
-                      <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold">
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-500/40 text-[11px] font-semibold">
                         {m.role}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 text-slate-300">
+                    <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
                       {m.role === 'Staff' || m.role === 'staff'
                         ? 'Can upload & submit Draft / Pending Review bills'
                         : 'Can upload, edit, and Approve / Reject bills'}
@@ -2515,7 +2515,7 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                             const fn = onRemoveTeamMember || onDeleteTeamMember;
                             if (fn) fn(m.id);
                           }}
-                          className="text-rose-400 hover:text-rose-300 text-xs font-semibold"
+                          className="text-rose-700 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-300 text-xs font-semibold"
                         >
                           Remove
                         </button>
@@ -2531,18 +2531,18 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
 
       {/* Section 3: Delete Client Workspace Controls */}
       {(onDeleteClient || onDeleteClientData) && (
-        <div className="p-5 rounded-2xl bg-rose-950/20 border border-rose-800/50 space-y-3">
-          <h3 className="text-sm font-bold text-rose-300 flex items-center gap-2">
+        <div className="p-5 rounded-2xl bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800/50 space-y-3">
+          <h3 className="text-sm font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2">
             <Trash2 className="w-4 h-4" />
             Client Workspace Deletion Control
           </h3>
-          <p className="text-xs text-slate-300">
+          <p className="text-xs text-slate-700 dark:text-slate-300">
             Permanently delete a client workspace and its bills from Firestore, or use the Accuracy &amp; API tab to purge your entire account data.
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             {confirmDeleteClient === activeClientId ? (
-              <div className="flex items-center gap-2 bg-rose-950/60 px-3 py-1.5 rounded-xl border border-rose-600">
-                <span className="text-xs text-rose-200">Delete all bills &amp; records in active client?</span>
+              <div className="flex items-center gap-2 bg-rose-100 dark:bg-rose-950/60 px-3 py-1.5 rounded-xl border border-rose-400 dark:border-rose-600">
+                <span className="text-xs text-rose-800 dark:text-rose-200">Delete all bills &amp; records in active client?</span>
                 <button
                   onClick={async () => {
                     const fn = onDeleteClient || onDeleteClientData;
@@ -2555,7 +2555,7 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
                 </button>
                 <button
                   onClick={() => setConfirmDeleteClient(null)}
-                  className="px-2 py-1 rounded bg-slate-800 text-slate-300 text-xs"
+                  className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs"
                 >
                   Cancel
                 </button>
@@ -2563,7 +2563,7 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
             ) : (
               <button
                 onClick={() => setConfirmDeleteClient(activeClientId)}
-                className="px-3.5 py-2 rounded-xl bg-rose-900/50 hover:bg-rose-800/70 border border-rose-700 text-rose-200 text-xs font-semibold"
+                className="px-3.5 py-2 rounded-xl bg-rose-100 dark:bg-rose-900/50 hover:bg-rose-200 dark:hover:bg-rose-800/70 border border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 text-xs font-semibold"
               >
                 Delete Active Client Data
               </button>
@@ -2572,7 +2572,7 @@ export const ClientsAndTeamPanel: React.FC<ClientsAndTeamPanelProps> = ({
             {onDeleteEntireAccountData && (
               <button
                 onClick={() => onDeleteEntireAccountData()}
-                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-rose-950 border border-rose-800/60 text-rose-300 text-xs font-semibold"
+                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-rose-100 dark:hover:bg-rose-950 border border-rose-300 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-xs font-semibold"
               >
                 Delete All My Account Data
               </button>
@@ -2720,21 +2720,21 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
   return (
     <div className="space-y-6">
       {/* Part 5.5: Internal Ground-Truth Accuracy Benchmark Page */}
-      <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              <Target className="w-5 h-5 text-indigo-400" />
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Target className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
               Internal Field-Level Extraction Accuracy Benchmark (Part 5.5)
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               Upload a ground-truth spreadsheet (.xlsx/.xls/.csv) to evaluate 6 header fields (Invoice No, Date, Seller GSTIN, Taxable, Tax, Grand Total) using normalized invoice-number matching and ±₹1 monetary tolerance. Separate Original OCR Snapshot (pre-edit) scores from Saved / Reviewed Master Sheet (post-edit) scores.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleDownloadGroundTruthTemplate}
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700"
+              className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold border border-slate-300 dark:border-slate-700"
             >
               Download Ground-Truth Template (.xlsx)
             </button>
@@ -2752,7 +2752,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               <button
                 onClick={handleLoadGroundTruthFromCurrentBills}
                 title="Loads current saved Master Sheet values as baseline (not independent pre-edit OCR ground truth)"
-                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 text-xs font-semibold border border-slate-700"
+                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 text-xs font-semibold border border-slate-300 dark:border-slate-700"
               >
                 Use Current Master Sheet as Baseline ({bills.length})
               </button>
@@ -2774,14 +2774,14 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="inline-flex rounded-xl bg-slate-800/90 border border-slate-700 p-1">
+          <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 p-1">
             <button
               type="button"
               onClick={() => setComparisonMode('original_ocr')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 comparisonMode === 'original_ocr'
                   ? 'bg-indigo-600 text-white'
-                  : 'text-slate-300 hover:text-white'
+                  : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               Original OCR Snapshot (Pre-Edit)
@@ -2792,19 +2792,19 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 comparisonMode === 'reviewed_master'
                   ? 'bg-amber-600 text-white'
-                  : 'text-slate-300 hover:text-white'
+                  : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               Saved / Reviewed Master Sheet (Post-Edit)
             </button>
           </div>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-[11px] text-slate-600 dark:text-slate-400">
             Historical records saved before raw OCR snapshot capture are marked unavailable in Original OCR mode and excluded from its score denominator.
           </p>
         </div>
 
         {gtError && (
-          <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-700 text-rose-200 text-xs">
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 text-xs">
             {gtError}
           </div>
         )}
@@ -2815,23 +2815,23 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               <div
                 className={`p-4 rounded-xl border space-y-3 ${
                   comparisonMode === 'original_ocr'
-                    ? 'bg-indigo-950/25 border-indigo-500/60'
-                    : 'bg-slate-800/50 border-slate-700'
+                    ? 'bg-indigo-50 dark:bg-indigo-950/25 border-indigo-400 dark:border-indigo-500/60'
+                    : 'bg-slate-50 dark:bg-slate-800/50 border-slate-300 dark:border-slate-700'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-indigo-200">
+                    <h3 className="text-sm font-bold text-indigo-800 dark:text-indigo-200">
                       Original OCR Extraction (Pre-Edit Snapshot)
                     </h3>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
                       Evaluated: {originalOcrReport.summary.evaluatedCount}/
                       {originalOcrReport.summary.totalGroundTruthRows} • Unavailable:{' '}
                       {originalOcrReport.summary.unavailableCount} • Bill Not Found:{' '}
                       {originalOcrReport.summary.unmatchedCount}
                     </p>
                   </div>
-                  <div className="text-xl font-bold text-indigo-300 font-mono">
+                  <div className="text-xl font-bold text-indigo-700 dark:text-indigo-300 font-mono">
                     {formatScore(originalOcrReport.fieldAccuracy.overall)}
                   </div>
                 </div>
@@ -2846,10 +2846,10 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                   ].map((m) => (
                     <div
                       key={m.label}
-                      className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-700/80"
+                      className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80"
                     >
-                      <div className="text-[10px] text-slate-400">{m.label}</div>
-                      <div className="text-sm font-bold text-indigo-300 font-mono mt-0.5">
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400">{m.label}</div>
+                      <div className="text-sm font-bold text-indigo-700 dark:text-indigo-300 font-mono mt-0.5">
                         {formatScore(m.val)}
                       </div>
                     </div>
@@ -2860,22 +2860,22 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               <div
                 className={`p-4 rounded-xl border space-y-3 ${
                   comparisonMode === 'reviewed_master'
-                    ? 'bg-amber-950/20 border-amber-500/60'
-                    : 'bg-slate-800/50 border-slate-700'
+                    ? 'bg-amber-50 dark:bg-amber-950/20 border-amber-400 dark:border-amber-500/60'
+                    : 'bg-slate-50 dark:bg-slate-800/50 border-slate-300 dark:border-slate-700'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-amber-200">
+                    <h3 className="text-sm font-bold text-amber-900 dark:text-amber-200">
                       Saved / Reviewed Master Sheet (Post-Edit)
                     </h3>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
                       Includes manual edits • Evaluated: {reviewedMasterReport.summary.evaluatedCount}/
                       {reviewedMasterReport.summary.totalGroundTruthRows} • Bill Not Found:{' '}
                       {reviewedMasterReport.summary.unmatchedCount}
                     </p>
                   </div>
-                  <div className="text-xl font-bold text-amber-300 font-mono">
+                  <div className="text-xl font-bold text-amber-800 dark:text-amber-300 font-mono">
                     {formatScore(reviewedMasterReport.fieldAccuracy.overall)}
                   </div>
                 </div>
@@ -2890,10 +2890,10 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                   ].map((m) => (
                     <div
                       key={m.label}
-                      className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-700/80"
+                      className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80"
                     >
-                      <div className="text-[10px] text-slate-400">{m.label}</div>
-                      <div className="text-sm font-bold text-amber-300 font-mono mt-0.5">
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400">{m.label}</div>
+                      <div className="text-sm font-bold text-amber-800 dark:text-amber-300 font-mono mt-0.5">
                         {formatScore(m.val)}
                       </div>
                     </div>
@@ -2902,20 +2902,20 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               </div>
             </div>
 
-            <div className="border border-slate-800 rounded-xl overflow-x-auto">
-              <div className="px-3 py-2 bg-slate-800/70 border-b border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-white">
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+              <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-300 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-900 dark:text-white">
                   Showing:{' '}
                   {comparisonMode === 'original_ocr'
                     ? 'Original OCR Snapshot (Pre-Edit Extraction)'
                     : 'Saved / Reviewed Master Sheet (Post-Edit)'}
                 </span>
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">
                   Export includes separate sheets for both Original OCR and Reviewed Master Sheet results.
                 </span>
               </div>
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-800 text-slate-300">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                   <tr>
                     <th className="py-2 px-3">File / Invoice</th>
                     <th className="py-2 px-3">Status</th>
@@ -2928,7 +2928,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                     <th className="py-2 px-3">Row Accuracy</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800">
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                   {activeReport.rows.map((r, i) => {
                     const isUnavailable = r.comparisonStatus === 'snapshot_unavailable';
                     const isNotFound = r.comparisonStatus === 'bill_not_found';
@@ -2938,28 +2938,28 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                       match: boolean;
                     }) => {
                       if (isUnavailable) return <span className="text-slate-500">—</span>;
-                      if (isNotFound) return <span className="text-rose-400">Not found</span>;
+                      if (isNotFound) return <span className="text-rose-700 dark:text-rose-400">Not found</span>;
                       return field.match ? '✅' : `❌ (${field.actual ?? ''})`;
                     };
 
                     return (
-                      <tr key={i} className={isUnavailable ? 'bg-slate-900/50 text-slate-400' : ''}>
-                        <td className="py-2 px-3 font-mono text-white">
+                      <tr key={i} className={isUnavailable ? 'bg-slate-50 dark:bg-slate-900/50 text-slate-600 dark:text-slate-400' : ''}>
+                        <td className="py-2 px-3 font-mono text-slate-900 dark:text-white">
                           {r.fileName} ({r.fields.invoiceNumber.expected})
                         </td>
                         <td className="py-2 px-3 text-[11px]">
                           {isUnavailable ? (
-                            <span className="text-amber-300 font-medium">
+                            <span className="text-amber-800 dark:text-amber-300 font-medium">
                               Unavailable — no raw OCR snapshot
                             </span>
                           ) : isNotFound ? (
-                            <span className="text-rose-300 font-medium">Bill Not Found</span>
+                            <span className="text-rose-700 dark:text-rose-300 font-medium">Bill Not Found</span>
                           ) : r.comparisonMode === 'original_ocr' ? (
-                            <span className="text-indigo-300">
+                            <span className="text-indigo-700 dark:text-indigo-300">
                               {r.snapshotSource === 'cloud_ocr' ? 'Cloud OCR' : 'Local Fallback'}
                             </span>
                           ) : (
-                            <span className="text-slate-300">Master Sheet</span>
+                            <span className="text-slate-700 dark:text-slate-300">Master Sheet</span>
                           )}
                         </td>
                         <td className="py-2 px-3">{renderFieldCell(r.fields.invoiceNumber)}</td>
@@ -2968,7 +2968,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                         <td className="py-2 px-3">{renderFieldCell(r.fields.subtotal)}</td>
                         <td className="py-2 px-3">{renderFieldCell(r.fields.taxAmount)}</td>
                         <td className="py-2 px-3">{renderFieldCell(r.fields.grandTotal)}</td>
-                        <td className="py-2 px-3 font-bold font-mono text-indigo-300">
+                        <td className="py-2 px-3 font-bold font-mono text-indigo-700 dark:text-indigo-300">
                           {isUnavailable || r.rowScorePercent === null
                             ? 'N/A'
                             : `${r.rowScorePercent}%`}
@@ -2984,21 +2984,21 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
       </div>
 
       {/* Part 6: Public API Keys Settings (SHA-256 Hashed Keys) */}
-      <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              <Key className="w-5 h-5 text-amber-400" />
-              Developer API Keys — <code className="text-indigo-300">POST /api/v1/extract</code>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Key className="w-5 h-5 text-amber-700 dark:text-amber-400" />
+              Developer API Keys — <code className="text-indigo-700 dark:text-indigo-300">POST /api/v1/extract</code>
             </h2>
-            <p className="text-xs text-slate-400">
-              Generate per-user API keys for programmatic invoice extraction. Only the SHA-256 hash (<code className="text-slate-300">keyHash</code>) is stored in Firestore.
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Generate per-user API keys for programmatic invoice extraction. Only the SHA-256 hash (<code className="text-slate-700 dark:text-slate-300">keyHash</code>) is stored in Firestore.
             </p>
           </div>
           {onNavigateToApiDocs && (
             <button
               onClick={onNavigateToApiDocs}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 text-xs font-semibold border border-slate-700 flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 text-xs font-semibold border border-slate-300 dark:border-slate-700 flex items-center gap-1.5"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               View Interactive API Documentation
@@ -3028,7 +3028,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               value={newKeyName}
               onChange={(e) => setNewKeyName(e.target.value)}
               placeholder="Key label (e.g. Tally Connector Script, ERP Webhook)"
-              className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs w-72"
+              className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-xs w-72"
             />
             <button
               type="submit"
@@ -3041,12 +3041,12 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
         )}
 
         {justCreatedRawKey && (
-          <div className="p-4 rounded-xl bg-emerald-950/40 border border-emerald-600/60 space-y-2">
-            <div className="text-xs font-bold text-emerald-300">
+          <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-600/60 space-y-2">
+            <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
               Copy your new API key now — for security, only its SHA-256 hash is stored and it will not be shown again:
             </div>
             <div className="flex items-center gap-2">
-              <code className="px-3 py-1.5 rounded bg-slate-950 text-emerald-300 font-mono text-xs select-all">
+              <code className="px-3 py-1.5 rounded bg-slate-100 dark:bg-slate-950 text-emerald-700 dark:text-emerald-300 font-mono text-xs select-all">
                 {justCreatedRawKey}
               </code>
               <button
@@ -3062,7 +3062,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               </button>
               <button
                 onClick={() => setJustCreatedRawKey(null)}
-                className="text-xs text-slate-400 hover:text-white ml-2"
+                className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white ml-2"
               >
                 Dismiss
               </button>
@@ -3070,9 +3070,9 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
           </div>
         )}
 
-        <div className="border border-slate-800 rounded-xl overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-800 text-slate-300">
+            <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
               <tr>
                 <th className="py-2 px-3">Key Name</th>
                 <th className="py-2 px-3">Prefix</th>
@@ -3082,10 +3082,10 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                 <th className="py-2 px-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {apiKeys.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-4 text-center text-slate-400">
+                  <td colSpan={6} className="py-4 text-center text-slate-600 dark:text-slate-400">
                     No API keys generated yet.
                   </td>
                 </tr>
@@ -3094,16 +3094,16 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                   const isActive = !k.revoked && k.status !== 'revoked';
                   return (
                     <tr key={k.id}>
-                      <td className="py-2.5 px-3 font-semibold text-white">{k.name || k.label}</td>
-                      <td className="py-2.5 px-3 font-mono text-indigo-300">{k.keyPrefix}...</td>
-                      <td className="py-2.5 px-3 font-mono text-slate-400">{k.keyHash.slice(0, 16)}…</td>
-                      <td className="py-2.5 px-3 text-slate-400">{k.createdAt.slice(0, 10)}</td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white">{k.name || k.label}</td>
+                      <td className="py-2.5 px-3 font-mono text-indigo-700 dark:text-indigo-300">{k.keyPrefix}...</td>
+                      <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-400">{k.keyHash.slice(0, 16)}…</td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">{k.createdAt.slice(0, 10)}</td>
                       <td className="py-2.5 px-3">
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
                             isActive
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-rose-500/20 text-rose-300'
+                              ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300'
                           }`}
                         >
                           {isActive ? 'active' : 'revoked'}
@@ -3113,7 +3113,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                         {isActive && (
                           <button
                             onClick={() => onRevokeApiKey(k.id, k.keyHash)}
-                            className="text-rose-400 hover:text-rose-300 font-semibold"
+                            className="text-rose-700 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-300 font-semibold"
                           >
                             Revoke
                           </button>
@@ -3130,12 +3130,12 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
 
       {/* Part 9.3: Self-Service Account Data Deletion ("Delete my data") */}
       {onDeleteAllUserData && (
-        <div className="p-5 rounded-2xl bg-rose-950/20 border border-rose-800/50 space-y-3">
-          <h3 className="text-sm font-bold text-rose-300 flex items-center gap-2">
+        <div className="p-5 rounded-2xl bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800/50 space-y-3">
+          <h3 className="text-sm font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2">
             <Trash2 className="w-4 h-4" />
             Delete My Data — Self-Service Account Purge (Part 9.3)
           </h3>
-          <p className="text-xs text-slate-300">
+          <p className="text-xs text-slate-700 dark:text-slate-300">
             Permanently delete all clients, scanned invoices, documents, team records, API keys, and cached workspace settings stored under your account in Firestore and local browser storage. This deletes your application data only; your Google Sign-In authentication account remains intact.
           </p>
           {deletionFeedback && (
@@ -3143,10 +3143,10 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
               role="status"
               className={`p-3 rounded-xl border text-xs ${
                 deletionFeedback.status === 'completed'
-                  ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-200'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700/60 text-emerald-800 dark:text-emerald-200'
                   : deletionFeedback.status === 'partial_failure'
-                  ? 'bg-amber-950/50 border-amber-700/70 text-amber-200'
-                  : 'bg-rose-950/60 border-rose-700/70 text-rose-200'
+                  ? 'bg-amber-100 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-200'
+                  : 'bg-rose-100 dark:bg-rose-950/60 border-rose-300 dark:border-rose-700/70 text-rose-800 dark:text-rose-200'
               }`}
             >
               {deletionFeedback.message}
@@ -3154,8 +3154,8 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
           )}
           <div>
             {confirmDeleteAccount ? (
-              <div className="inline-flex flex-wrap items-center gap-2 bg-rose-950/60 px-3 py-2 rounded-xl border border-rose-600">
-                <span className="text-xs text-rose-200 font-semibold">
+              <div className="inline-flex flex-wrap items-center gap-2 bg-rose-100 dark:bg-rose-950/60 px-3 py-2 rounded-xl border border-rose-400 dark:border-rose-600">
+                <span className="text-xs text-rose-800 dark:text-rose-200 font-semibold">
                   Are you sure? This will permanently erase all your workspaces, bills, documents, and local settings:
                 </span>
                 <button
@@ -3202,7 +3202,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                 <button
                   disabled={isDeletingAccountData}
                   onClick={() => setConfirmDeleteAccount(false)}
-                  className="px-2.5 py-1 rounded bg-slate-800 disabled:opacity-60 text-slate-300 text-xs"
+                  className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 disabled:opacity-60 text-slate-700 dark:text-slate-300 text-xs"
                 >
                   Cancel
                 </button>
@@ -3213,7 +3213,7 @@ export const AccuracyAndApiPanel: React.FC<AccuracyAndApiPanelProps> = ({
                   setDeletionFeedback(null);
                   setConfirmDeleteAccount(true);
                 }}
-                className="px-4 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-xs font-bold"
+                className="px-4 py-2 rounded-xl bg-rose-100 dark:bg-rose-600/20 hover:bg-rose-200 dark:hover:bg-rose-600/30 border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-bold"
               >
                 Delete My Data (Purge All Workspaces &amp; Bills)
               </button>

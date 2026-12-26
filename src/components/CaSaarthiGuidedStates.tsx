@@ -205,18 +205,18 @@ export const DemoInvoiceScanVeil: React.FC<DemoInvoiceScanVeilProps> = ({
     <div
       role="status"
       aria-live="polite"
-      className="absolute inset-0 z-20 rounded-xl overflow-hidden bg-slate-950/60 backdrop-blur-[2.5px] flex flex-col items-center justify-center p-5 text-center border border-cyan-300/40"
+      className="absolute inset-0 z-20 rounded-xl overflow-hidden bg-white/85 dark:bg-slate-950/65 backdrop-blur-[4px] flex flex-col items-center justify-center p-5 text-center border border-teal-500/35 dark:border-cyan-300/40"
     >
       <div className="scan-line-glow-sweep" />
       <div className="laser-scan-line" />
       <div className="relative z-10 space-y-2 max-w-[240px]">
-        <div className="w-10 h-10 mx-auto rounded-xl bg-cyan-500/15 border border-cyan-300/40 flex items-center justify-center text-cyan-300">
+        <div className="w-10 h-10 mx-auto rounded-xl bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-300/70 dark:border-cyan-300/40 flex items-center justify-center text-cyan-700 dark:text-cyan-300">
           <ScanLine className="w-5 h-5" />
         </div>
-        <p className="text-xs font-semibold text-white">{stages[stageIdx]}</p>
-        <div className="w-full h-1.5 rounded-full bg-slate-800/90 overflow-hidden">
+        <p className="text-xs font-semibold text-slate-900 dark:text-white">{stages[stageIdx]}</p>
+        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800/90 overflow-hidden">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-teal-400 to-indigo-400 transition-all duration-500"
+            className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-teal-500 to-indigo-500 dark:from-cyan-400 dark:via-teal-400 dark:to-indigo-400 transition-all duration-500"
             style={{ width: `${(stageIdx + 1) * 33}%` }}
           />
         </div>
