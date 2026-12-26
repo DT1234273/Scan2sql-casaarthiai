@@ -674,17 +674,17 @@ export const DEDICATED_SEO_PAGES: Record<string, SeoLandingPageSpec> = {
       {
         title: '1. Upload Any PDF or Image Document',
         detail:
-          'Supports multi-page PDFs (up to 10 pages per PDF technical limit, processed sequentially) and high-resolution JPG/PNG images.',
+          'Workspace accepts .PDF, .JPG, .JPEG, .PNG, and .WEBP files up to 20 MB per file and up to 10 pages per PDF sequentially (11+ page PDFs rejected without silent truncation). Guest cloud demo is capped at 4 MB / 1 image per request (2 req/min, 3 cloud scans/day, 2 concurrent/instance) before local browser OCR fallback; signed-in workspace allows up to 15 MB per cloud request (30 req/min, 3 concurrent/instance). Homepage quick demo sends 1 uploaded image/file (<= 4 MB payload) with image-only local fallback.',
       },
       {
         title: '2. 2.0x High-DPI Canvas Contrast Enhancement',
         detail:
-          'Normalizes page illumination and stretches text contrast so small fonts, GSTINs, and Hindi matras are crisp.',
+          'Extracts embedded PDF coordinate text sequentially first (up to 10 pages/PDF), renders 1.0x page preview thumbnails (up to 10 pages/PDF), and renders 2.0x High-DPI contrast-enhanced images one page canvas at a time only for scanned pages lacking >= 25 embedded chars (up to 10 pages/PDF).',
       },
       {
         title: '3. Verbatim Text + Structured Table Extraction',
         detail:
-          'Generates both a complete verbatim text transcript and a structured bill/item breakdown simultaneously.',
+          'Forwards 1 rendered page image at a time sequentially from the workspace UI to Cloud OCR (/api/extract-document; 25s timeout, 1 transient retry) with automatic per-page local Tesseract (eng+hin) fallback (up to 10 pages/PDF) to produce verbatim text and structured fields.',
       },
       {
         title: '4. Copy Text, Download .TXT, or Export .XLSX',
@@ -701,7 +701,7 @@ export const DEDICATED_SEO_PAGES: Record<string, SeoLandingPageSpec> = {
       {
         title: 'Deep Enhance Re-Scan Control',
         description:
-          'Trigger an on-demand deep visual OCR pass (`eng+hin`) whenever a scanned document has faint or complex typography.',
+          'Trigger an on-demand local browser Tesseract OCR pass (eng+hin) sequentially across up to 10 rendered pages whenever a scanned document has faint or complex typography.',
       },
       {
         title: 'Multi-Page PDF Navigation',
@@ -1918,8 +1918,8 @@ export const PRACTICE_PRICING_PLANS: PracticePricingPlanSpec[] = [
     ctaLabel: 'Start Free Trial in Workspace',
     ctaHref: '/app',
     features: [
-      'Guest cloud demo: up to 3 scans/day & 2 req/min server-enforced (4 MB / 1 image per request, 5-min in-memory token; homepage widget also tracks a 3/day browser-local count) + local browser OCR fallback & 3 sample invoices',
-      'Signed-in workspace OCR & local fallback: up to 10 pages/PDF (20 MB file upload guard; 15 MB/request & 30 req/min cloud OCR when signed in)',
+      'Guest cloud demo: 3 scans/day, 2 req/min & 2 concurrent/instance server-enforced (4 MB / 1 image per request, 5-min token; homepage tracks 3/day locally + image-only fallback); Guest workspace allows 20 MB upload & 10 pages/PDF local fallback',
+      'Signed-in workspace OCR, Tesseract fallback & Deep Re-Scan: 20 MB upload, up to 10 pages/PDF sequentially for embedded text & rendering; 1 page image/UI call (15 MB/request, endpoint accepts up to 10 images), 30 req/min & 3 concurrent/instance',
       'TallyPrime XML & Excel (.xlsx) export',
       'Client-wise GSTIN workspace profile for workflow evaluation',
     ],
@@ -2037,13 +2037,13 @@ export const DETAILED_FEATURES_SPECS: DetailedFeatureSectionSpec[] = [
     whatItDoes:
       'Extracts verbatim text and structured accounting fields from English and Devanagari Hindi invoices. For digital PDFs, it reconstructs horizontal table lines using PDF.js X/Y coordinates; for scanned PDFs and camera photos, it applies 2.0x High-DPI canvas contrast normalization and runs cloud AI Vision with an automatic in-browser Tesseract.js (eng+hin, PSM-4) fallback.',
     inputAccepted:
-      'Single-page and multi-page PDFs (digital ERP PDFs or scanned image PDFs) and mobile camera images (JPG, JPEG, PNG, WEBP).',
+      'Single-page and multi-page PDFs (up to 10 pages/PDF; 11+ page PDFs rejected without silent truncation) and images (JPG, JPEG, PNG, WEBP) up to 20 MB per file in the browser workspace. Homepage quick demo accepts single image/PDF uploads (<= 4 MB JSON payload) and runs local fallback on images only.',
     outputProduced:
       'Complete page-by-page verbatim text transcript (.txt and Excel Sheet 2) alongside structured invoice header and line-item fields.',
     whatCaNeedsToReview:
       'Handwritten notes, faded thermal ink, or regional Hindi product names on bills where the OCR confidence score is below 80%.',
     limitations:
-      'Extraction quality depends on document legibility and lighting; multi-page PDF processing supports up to 10 pages per file with sequential page-level recovery.',
+      'Extraction quality depends on document legibility and lighting. Stage & user-mode limits in Workspace: embedded PDF text extraction, 1.0x preview rendering, sequential 2.0x High-DPI rendering (1 active canvas at a time on scanned pages), per-page Tesseract fallback, and Deep Enhance Re-Scan each run sequentially up to 10 pages/PDF. Workspace UI forwards 1 rendered page image per sequential /api/extract-document request (25s timeout, 1 transient retry): Guest cloud demo enforces 4 MB payload, 1 image/request, 2 req/min, 3 cloud scans/day, and 2 concurrent/instance before falling back to local Tesseract (20 MB file / 10 pages/PDF in workspace); Signed-in workspace allows 15 MB/request (endpoint accepts up to 10 images; UI sends 1/call), 30 req/min/account, and 3 concurrent/instance.',
     linkHref: '/document-scanning-software',
     linkLabel: 'Explore Document Scanning & Bilingual OCR →',
   },
@@ -2109,13 +2109,13 @@ export const DETAILED_FEATURES_SPECS: DetailedFeatureSectionSpec[] = [
     whatItDoes:
       'Queues multiple PDF and image bills in a single upload action, processes each document sequentially with canvas memory cleanup and AbortController safeguards, displays per-file progress bars (0%–100%), and appends completed records directly into the client Master Sheet.',
     inputAccepted:
-      'Multiple PDF, JPG, PNG, and WEBP invoice files selected together from a client folder.',
+      'Multiple PDF (up to 10 pages/PDF), JPG, JPEG, PNG, and WEBP files up to 20 MB per file selected together from a client folder.',
     outputProduced:
       'Consolidated purchase register rows with per-file status (Queued, Processing, Completed, Error), retry controls, and automatic "Needs Review" flags.',
     whatCaNeedsToReview:
       'Any files marked with an error or flagged in the "Needs Review" filter after batch completion.',
     limitations:
-      'Files process sequentially in the active browser tab to prevent memory exhaustion; closing or refreshing the tab mid-batch stops remaining queued files.',
+      'Files and PDF pages (up to 10 pages/PDF) process strictly sequentially—1 file and 1 rendered page image forwarded per /api/extract-document call at a time—in the active browser tab (no fixed batch file-count cap beyond browser memory; closing or refreshing mid-batch stops queued files). Guest cloud calls remain subject to 4 MB/request, 2 req/min, 3 cloud scans/day, and 2 concurrent/instance before automatic local Tesseract fallback; signed-in accounts use 15 MB/request, 30 req/min/account, and 3 concurrent/instance.',
     linkHref: '/bulk-invoice-processing',
     linkLabel: 'Explore Bulk Invoice Processing →',
   },
@@ -2407,7 +2407,7 @@ export const HOW_IT_WORKS_SECTIONS: Array<{
     step: 'Step 02',
     title: 'Upload Single or Batch Invoices (PDF, JPG, PNG, QR)',
     description:
-      'Drop digital PDFs, scanned multi-page PDFs, or mobile bill photos into the Scanner or Batch Processing Queue. CA Saarthi AI extracts coordinate text layers, enhances image contrast, and runs bilingual English + Hindi extraction.',
+      'Drop PDFs (up to 10 pages/PDF; 11+ page PDFs rejected without truncation) or JPG/JPEG/PNG/WEBP photos up to 20 MB per file into the Workspace Scanner or sequential Batch Queue. Stage limits: embedded PDF text extraction, 1.0x preview rendering, sequential 2.0x High-DPI rendering (1 active canvas at a time on scanned pages), local Tesseract (eng+hin) fallback, and Deep Re-Scan each cover up to 10 pages/PDF; Workspace UI forwards 1 rendered page image per /api/extract-document request (25s timeout, 1 transient retry). Guest cloud demo enforces 4 MB payload, 1 image/request, 2 req/min, 3 cloud scans/day, and 2 concurrent/instance before automatic local Tesseract fallback (homepage widget runs local fallback on images only); Signed-in workspace allows 15 MB/request (endpoint accepts up to 10 images; UI sends 1/call), 30 req/min/account, and 3 concurrent/instance.',
     reviewNote: 'Monitor per-file progress bars in the batch queue; low-confidence or math-variance bills are automatically flagged as "Needs Review".',
   },
   {
@@ -2717,7 +2717,7 @@ export function getPrerenderedSeoHtml(rawUrlOrPath: string): {
         </section>
         <section>
           <h2>How Plan Differences Work in Practice</h2>
-          <p><strong>Starter / Trial (₹0 / month):</strong> Includes 3 built-in GST sample invoices plus guest cloud demo access without login (up to 3 cloud scans/day and 2 requests/minute enforced server-side per hashed network address, 4 MB max payload and 1 image per request using a 5-minute in-memory server-signed token; the homepage demo widget also tracks a 3/day browser-local count in localStorage). When quota is reached (429), cloud demo infrastructure is unavailable (503), or a guest file exceeds 4 MB, OCR falls back automatically to local browser OCR (up to 10 pages/PDF and 20 MB upload guard in the workspace; uploaded images on the homepage demo widget). Signed-in workspace sessions allow 20 MB browser file uploads, up to 10 pages per PDF processed sequentially (11+ page PDFs rejected without silent truncation), up to 15 MB and up to 10 images per cloud OCR request, and 30 requests/minute per account, with exports to <a href="/gst-invoice-to-tally">TallyPrime XML</a> and <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>. Programmatic <a href="/api-docs">POST /api/v1/extract</a> calls authenticate separately with an active API key (single file up to 15 MB per request, 30 requests/minute per key).</p>
+          <p><strong>Starter / Trial (₹0 / month):</strong> Includes 3 built-in GST sample invoices plus guest cloud demo access without login (up to 3 cloud scans/day, 2 requests/minute, and 2 concurrent requests per server instance enforced server-side per hashed network address, 4 MB max payload and 1 image per request using a 5-minute in-memory server-signed token; the homepage demo widget also tracks a 3/day browser-local count in localStorage). In the workspace, guest sessions share the 20 MB file upload guard and up to 10 pages per PDF limit (11+ page PDFs rejected without silent truncation): embedded PDF text extraction, 1.0x preview rendering, sequential 2.0x rendering (1 page canvas at a time on scanned pages), per-page local Tesseract (eng+hin) fallback, and Deep Re-Scan all support up to 10 pages/PDF, while workspace UI forwards 1 rendered page image per cloud call—so once guest cloud quota (429), 503 unavailability, or the 4 MB payload cap hits, remaining scanned pages fall back to local browser OCR (homepage quick demo runs local fallback on uploaded images only). Signed-in workspace sessions allow 20 MB browser file uploads, up to 10 pages per PDF processed sequentially across embedded text, rendering, UI cloud calls (1 page image forwarded per sequential request; endpoint accepts up to 10 images and 15 MB/request), local Tesseract fallback, and Deep Re-Scan, plus 30 requests/minute and 3 concurrent requests/instance per account, with exports to <a href="/gst-invoice-to-tally">TallyPrime XML</a> and <a href="/pdf-invoice-to-excel">Excel (.xlsx)</a>. Programmatic <a href="/api-docs">POST /api/v1/extract</a> calls authenticate separately with an active API key (single file up to 15 MB per request, 30 requests/minute per key).</p>
           <p><strong>CA Practice Pro (₹1,499 / month):</strong> Designed for solo CAs and GST practitioners managing multiple monthly retainer clients, adding client-wise GSTIN workspace separation, the 6-status <a href="/gstr-2b-reconciliation-excel">GSTR-2B JSON &amp; Excel Reconciliation</a> engine (7-sheet workbook), Zoho Books CSV and Busy Accounting Excel exports, and extended e-Invoice IRN, e-Way Bill, bank IFSC, and Bill of Entry field extraction.</p>
           <p><strong>Firm / Enterprise (₹3,999 / month):</strong> Built for multi-partner CA firms needing firm-wide multi-client workspaces, role-based team access (Owner/CA, Reviewer, and Staff roles), maker-checker bill approval workflows with audit trails, and programmatic access to <a href="/api-docs">POST /api/v1/extract</a> (enforced rate limit: 30 requests/minute per API key hash and 15 MB maximum payload). Commercial billing and firm pilot onboarding are configured via <a href="/contact">Contact &amp; Book a Demo</a>.</p>
           <p>Explore <a href="/features">all implemented GST practice features</a>, review our <a href="/security">Security &amp; Data Isolation architecture</a>, or <a href="/contact">Contact us to book a CA firm pilot walkthrough</a>.</p>
